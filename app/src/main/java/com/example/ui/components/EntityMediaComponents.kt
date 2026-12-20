@@ -24,7 +24,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Fastfood
-import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -104,7 +103,7 @@ fun EntityImageThumbnail(
 }
 
 /**
- * Zero-permission Android Photo Picker control for Menu, Inventory & Employees.
+ * Zero-permission Android Photo Picker control for Menu & Employees.
  * Never requests broad storage permissions.
  */
 @Composable
@@ -199,7 +198,6 @@ fun ImagePickerField(
 }
 
 fun fallbackIconForBucket(bucket: String): ImageVector = when (bucket) {
-    "inventory" -> Icons.Rounded.Inventory2
     "employees" -> Icons.Rounded.Person
     else -> Icons.Rounded.Fastfood
 }

@@ -8,9 +8,7 @@ import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettings
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntryEntity
-import com.example.data.local.InventoryItemEntity
 import com.example.data.local.MenuItemEntity
-import com.example.data.local.MonthlyHistoryEntity
 import com.example.data.local.SalesOrderEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.remote.DownloadProgressState
@@ -23,6 +21,7 @@ import com.example.data.repository.CartLine
 import com.example.data.repository.SmashingRepository
 import com.example.util.AppIconManager
 import com.example.util.AppIconOption
+import com.example.util.EscPosPrinterManager
 import com.example.util.ImageStorageHelper
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -56,26 +55,23 @@ data class BestSellerStat(
 
 enum class DashboardTimeframe(val label: String) {
     TODAY("Today"),
-    DEC("Dec 2026"),
-    NOV("Nov 2026"),
-    OCT("Oct 2026"),
-    ALL_OPS("All Ops")
+    THIS_MONTH("This Month"),
+    THIS_YEAR("This Year"),
+    ALL_TIME("All Time")
 }
 
 data class MainUiState(
     val appMode: AppMode = AppMode.LIVE,
     val menuItems: List<MenuItemEntity> = emptyList(),
-    val inventoryItems: List<InventoryItemEntity> = emptyList(),
     val employees: List<EmployeeEntity> = emptyList(),
     val salesOrders: List<SalesOrderEntity> = emptyList(),
     val expenses: List<ExpenseEntryEntity> = emptyList(),
-    val monthlyHistory: List<MonthlyHistoryEntity> = emptyList(),
     val settings: AppSettings = AppSettings(),
     val cart: List<CartLine> = emptyList(),
     val isSyncing: Boolean = false,
     val isSubmitting: Boolean = false,
-    val timeframe: DashboardTimeframe = DashboardTimeframe.DEC,
-    val preselectRestockItemId: String? = null,
+    val isPrinting: Boolean = false,
+    val timeframe: DashboardTimeframe = DashboardTimeframe.THIS_MONTH,
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
     val downloadState: DownloadProgressState = DownloadProgressState.Idle
 ) {
@@ -92,56 +88,48 @@ data class MainUiState(
     val cartCogs: Double get() = cart.sumOf { it.lineCogs }
     val cartNetProfit: Double get() = cartNetRevenue - cartCogs
 
-    val lowStockItems: List<InventoryItemEntity> get() = inventoryItems.filter { it.isLowStock }
     val pendingOrdersCount: Int get() = salesOrders.count { it.orderStatus != "SERVED" }
     val pendingSyncCount: Int
         get() = if (isTestingMode) 0 else {
             salesOrders.count { it.syncStatus != "SYNCED" } +
-                expenses.count { it.syncStatus != "SYNCED" && !it.isHistoricalSeed }
+                expenses.count { it.syncStatus != "SYNCED" }
         }
 
     val availableUpdateRelease: GitHubReleaseInfo?
         get() = (updateCheckState as? UpdateCheckState.UpdateAvailable)?.takeIf { it.isNewerThanCurrent }?.release
 
+    val monthlyPayrollTotal: Double
+        get() = employees.filter { it.status == "Active" }.sumOf { it.monthlySalary }
+
     val bestSellers: List<BestSellerStat>
-        get() {
-            val map = mutableMapOf<String, Triple<Int, Double, Double>>()
-            for (order in salesOrders) {
-                runCatching {
-                    val arr = JSONArray(order.itemsJson)
-                    for (i in 0 until arr.length()) {
-                        val o = arr.getJSONObject(i)
-                        val name = o.optString("name", "Item")
-                        val qty = o.optInt("qty", 1)
-                        val rev = o.optDouble("unitPrice", 0.0) * qty
-                        val cogs = o.optDouble("unitCogs", 0.0) * qty
-                        val net = if (settings.gstInclusive) rev / (1.0 + settings.gstRatePercent / 100.0) else rev
-                        val prev = map[name] ?: Triple(0, 0.0, 0.0)
-                        map[name] = Triple(prev.first + qty, prev.second + rev, prev.third + (net - cogs))
+        get() = computeBestSellers(salesOrders)
+
+    fun computeBestSellers(orders: List<SalesOrderEntity>): List<BestSellerStat> {
+        val map = mutableMapOf<String, Triple<Int, Double, Double>>()
+        for (order in orders) {
+            runCatching {
+                val arr = JSONArray(order.itemsJson)
+                for (i in 0 until arr.length()) {
+                    val o = arr.getJSONObject(i)
+                    val name = o.optString("name", "Item")
+                    val qty = o.optInt("qty", 1)
+                    val rev = o.optDouble("unitPrice", 0.0) * qty
+                    val cogs = o.optDouble("unitCogs", 0.0) * qty
+                    val net = if (settings.gstInclusive && settings.gstRatePercent > 0.0) {
+                        rev / (1.0 + settings.gstRatePercent / 100.0)
+                    } else {
+                        rev
                     }
+                    val prev = map[name] ?: Triple(0, 0.0, 0.0)
+                    map[name] = Triple(prev.first + qty, prev.second + rev, prev.third + (net - cogs))
                 }
             }
-            return if (map.isNotEmpty()) {
-                map.entries.map { BestSellerStat(it.key, it.value.first, it.value.second, it.value.third) }
-                    .sortedByDescending { it.qty }
-                    .take(6)
-            } else {
-                menuItems
-                    .sortedByDescending {
-                        if (it.isBestSeller) 1000.0 + it.contribution(settings.gstInclusive, settings.gstRatePercent)
-                        else it.contribution(settings.gstInclusive, settings.gstRatePercent)
-                    }
-                    .take(5)
-                    .map {
-                        BestSellerStat(
-                            name = it.name,
-                            qty = 0,
-                            revenue = it.sellingPrice,
-                            profit = it.contribution(settings.gstInclusive, settings.gstRatePercent)
-                        )
-                    }
-            }
         }
+        return map.entries
+            .map { BestSellerStat(it.key, it.value.first, it.value.second, it.value.third) }
+            .sortedByDescending { it.qty }
+            .take(8)
+    }
 }
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -175,8 +163,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _cart = MutableStateFlow<List<CartLine>>(emptyList())
     private val _isSyncing = MutableStateFlow(false)
     private val _isSubmitting = MutableStateFlow(false)
-    private val _timeframe = MutableStateFlow(DashboardTimeframe.DEC)
-    private val _preselectRestock = MutableStateFlow<String?>(null)
+    private val _isPrinting = MutableStateFlow(false)
+    private val _timeframe = MutableStateFlow(DashboardTimeframe.THIS_MONTH)
     private val _updateCheckState = MutableStateFlow<UpdateCheckState>(UpdateCheckState.Idle)
     private val _downloadState = MutableStateFlow<DownloadProgressState>(DownloadProgressState.Idle)
 
@@ -188,21 +176,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         combine(
             combine(
                 repo.menuItems,
-                repo.inventory,
                 repo.employees,
                 repo.salesOrders,
                 repo.expenses
-            ) { menu, inv, emp, sales, exp ->
+            ) { menu, emp, sales, exp ->
                 MainUiState(
                     appMode = mode,
                     menuItems = menu,
-                    inventoryItems = inv,
                     employees = emp,
                     salesOrders = sales,
                     expenses = exp
                 )
             },
-            repo.monthlyHistory,
             combine(
                 repo.settings,
                 _cart,
@@ -213,23 +198,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 Triple(Triple(settings, cart, syncing), submitting, tf)
             },
             combine(
-                _preselectRestock,
                 _updateCheckState,
-                _downloadState
-            ) { restockId, updateState, dlState ->
-                Triple(restockId, updateState, dlState)
+                _downloadState,
+                _isPrinting
+            ) { updateState, dlState, printing ->
+                Triple(updateState, dlState, printing)
             }
-        ) { base, hist, meta, upd ->
+        ) { base, meta, upd ->
             base.copy(
-                monthlyHistory = hist,
                 settings = meta.first.first,
                 cart = meta.first.second,
                 isSyncing = meta.first.third,
                 isSubmitting = meta.second,
+                isPrinting = upd.third,
                 timeframe = meta.third,
-                preselectRestockItemId = upd.first,
-                updateCheckState = upd.second,
-                downloadState = upd.third
+                updateCheckState = upd.first,
+                downloadState = upd.second
             )
         }
     }.stateIn(
@@ -322,7 +306,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _cart.value = emptyList()
     }
 
-    fun submitOrder(paymentMode: String, customerName: String, note: String, onComplete: () -> Unit) {
+    fun submitOrder(
+        paymentMode: String,
+        customerName: String,
+        note: String,
+        printBill: Boolean = uiState.value.settings.printBillOnSubmit,
+        printKot: Boolean = uiState.value.settings.printKotOnSubmit,
+        onComplete: () -> Unit
+    ) {
         val lines = _cart.value
         if (lines.isEmpty() || _isSubmitting.value) return
         viewModelScope.launch {
@@ -334,10 +325,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val syncNote = when {
                     repo.isTestingMode -> "Testing Sandbox only (no Sheet sync)"
                     synced -> "Synced to Google Sheets"
-                    else -> "Saved locally & stock deducted"
+                    else -> "Saved locally — pending sync"
                 }
                 _toasts.tryEmit("Order ₹${order.grossAmount.toInt()} logged (Profit ₹${order.netProfit.toInt()}) • $syncNote")
                 onComplete()
+                if (uiState.value.settings.hasPrinter && (printKot || printBill)) {
+                    val cfg = uiState.value.settings
+                    _isPrinting.value = true
+                    try {
+                        if (printKot) {
+                            EscPosPrinterManager.printKot(appContext, cfg.printerMac, order, cfg.paperWidthChars, cfg.autoCutEnabled)
+                                .onFailure { _toasts.tryEmit("KOT print failed: ${it.message}") }
+                        }
+                        if (printBill) {
+                            EscPosPrinterManager.printCustomerBill(
+                                appContext, cfg.printerMac, order,
+                                cfg.gstInclusive, cfg.gstRatePercent,
+                                cfg.paperWidthChars, cfg.autoCutEnabled
+                            ).onFailure { _toasts.tryEmit("Bill print failed: ${it.message}") }
+                        }
+                    } finally {
+                        _isPrinting.value = false
+                    }
+                }
             } catch (e: Exception) {
                 _toasts.tryEmit("Could not submit order: ${e.message}")
             } finally {
@@ -381,8 +391,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toasts.tryEmit(
                     when {
                         repo.isTestingMode -> "Updated in Testing Sandbox only"
-                        synced -> "Order updated, stock adjusted & synced"
-                        else -> "Order updated & stock adjusted locally"
+                        synced -> "Order updated & synced to Sheets"
+                        else -> "Order updated locally — pending sync"
                     }
                 )
                 onComplete()
@@ -402,62 +412,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val synced = repo.deleteCancelledOrder(order)
                 _toasts.tryEmit(
                     when {
-                        repo.isTestingMode -> "Deleted in Testing Sandbox & restored sandbox stock"
-                        synced -> "Cancelled ${order.orderId}, stock restored & removed from Sheets"
-                        else -> "Deleted ${order.orderId} & restored stock locally"
+                        repo.isTestingMode -> "Deleted in Testing Sandbox only"
+                        synced -> "Cancelled ${order.orderId} & removed from Sheets"
+                        else -> "Deleted ${order.orderId} locally"
                     }
                 )
                 onComplete()
             } catch (e: Exception) {
                 _toasts.tryEmit("Delete failed: ${e.message}")
-            } finally {
-                _isSubmitting.value = false
-            }
-        }
-    }
-
-    fun recordRestock(
-        item: InventoryItemEntity,
-        qtyAdded: Double,
-        totalCost: Double,
-        paidBy: String,
-        supplierNote: String,
-        onComplete: () -> Unit
-    ) {
-        if (qtyAdded <= 0.0 || totalCost < 0.0) return
-        viewModelScope.launch {
-            _isSubmitting.value = true
-            try {
-                val repo = activeRepo
-                val synced = repo.recordRestock(item, qtyAdded, totalCost, paidBy, supplierNote)
-                val msg = when {
-                    repo.isTestingMode -> "Restocked ${item.name} in Testing Sandbox only"
-                    synced -> "Restocked ${item.name} & synced to Sheets"
-                    else -> "Restocked ${item.name} & logged expense"
-                }
-                _toasts.tryEmit(msg)
-                onComplete()
-            } catch (e: Exception) {
-                _toasts.tryEmit("Restock failed: ${e.message}")
-            } finally {
-                _isSubmitting.value = false
-            }
-        }
-    }
-
-    fun saveInventoryItem(item: InventoryItemEntity, onComplete: () -> Unit) {
-        viewModelScope.launch {
-            _isSubmitting.value = true
-            try {
-                val repo = activeRepo
-                val synced = repo.saveInventoryItem(item)
-                val msg = when {
-                    repo.isTestingMode -> "Saved ${item.name} in Testing Sandbox"
-                    synced -> "Saved ${item.name} to Sheets"
-                    else -> "Saved ${item.name} locally"
-                }
-                _toasts.tryEmit(msg)
-                onComplete()
             } finally {
                 _isSubmitting.value = false
             }
@@ -489,6 +451,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deleteExpense(expense: ExpenseEntryEntity) {
+        viewModelScope.launch {
+            val repo = activeRepo
+            val synced = repo.deleteExpense(expense)
+            val msg = when {
+                repo.isTestingMode -> "Removed expense from Testing Sandbox"
+                synced -> "Removed expense & synced to Sheets"
+                else -> "Removed expense locally"
+            }
+            _toasts.tryEmit(msg)
+        }
+    }
+
     fun updateMenuItem(item: MenuItemEntity, onComplete: () -> Unit) {
         viewModelScope.launch {
             _isSubmitting.value = true
@@ -513,8 +488,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSubmitting.value = true
             try {
                 val repo = activeRepo
-                repo.saveEmployee(employee)
-                val tail = if (repo.isTestingMode) " (Testing Sandbox)" else ""
+                val synced = repo.saveEmployee(employee)
+                val tail = when {
+                    repo.isTestingMode -> " (Testing Sandbox)"
+                    synced -> " & synced to Sheets"
+                    else -> " (saved locally)"
+                }
                 _toasts.tryEmit("Saved ${employee.name}$tail")
                 onComplete()
             } finally {
@@ -525,8 +504,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteEmployee(employee: EmployeeEntity, onComplete: () -> Unit) {
         viewModelScope.launch {
-            activeRepo.deleteEmployee(employee.id)
-            _toasts.tryEmit("Removed ${employee.name}")
+            val repo = activeRepo
+            val synced = repo.deleteEmployee(employee.id)
+            val tail = when {
+                repo.isTestingMode -> " (Testing Sandbox)"
+                synced -> " & removed from Sheets"
+                else -> ""
+            }
+            _toasts.tryEmit("Removed ${employee.name}$tail")
             onComplete()
         }
     }
@@ -673,9 +658,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun requestRestockFor(inventoryId: String?) {
-        _preselectRestock.value = inventoryId
+    // --- Bluetooth Thermal Printer (Posiflow KP307-UEWB 80mm ESC/POS) ---
+
+    fun savePrinterSettings(
+        name: String,
+        mac: String,
+        paperWidthChars: Int,
+        autoCut: Boolean,
+        autoPrintBill: Boolean,
+        autoPrintKot: Boolean
+    ) {
+        viewModelScope.launch {
+            activeRepo.savePrinterSettings(name, mac, paperWidthChars, autoCut, autoPrintBill, autoPrintKot)
+        }
+    }
+
+    fun printTestSlip() {
+        val cfg = uiState.value.settings
+        if (!cfg.hasPrinter) {
+            _toasts.tryEmit("Select your paired Posiflow printer first.")
+            return
+        }
+        viewModelScope.launch {
+            _isPrinting.value = true
+            val res = EscPosPrinterManager.printTestSlip(
+                context = appContext,
+                printerMac = cfg.printerMac,
+                printerName = cfg.printerName,
+                paperWidthChars = cfg.paperWidthChars,
+                autoCut = cfg.autoCutEnabled
+            )
+            _isPrinting.value = false
+            res.fold(
+                onSuccess = { _toasts.tryEmit("Test slip sent to ${cfg.printerName}") },
+                onFailure = { _toasts.tryEmit("Print failed: ${it.message}") }
+            )
+        }
+    }
+
+    fun printOrderBill(order: SalesOrderEntity) {
+        val cfg = uiState.value.settings
+        if (!cfg.hasPrinter) {
+            _toasts.tryEmit("No printer paired. Open Setup → Thermal Printer.")
+            return
+        }
+        viewModelScope.launch {
+            _isPrinting.value = true
+            val res = EscPosPrinterManager.printCustomerBill(
+                context = appContext,
+                printerMac = cfg.printerMac,
+                order = order,
+                gstInclusive = cfg.gstInclusive,
+                gstRatePercent = cfg.gstRatePercent,
+                paperWidthChars = cfg.paperWidthChars,
+                autoCut = cfg.autoCutEnabled
+            )
+            _isPrinting.value = false
+            res.fold(
+                onSuccess = { _toasts.tryEmit("Bill printed for ${order.orderId}") },
+                onFailure = { _toasts.tryEmit("Bill print failed: ${it.message}") }
+            )
+        }
+    }
+
+    fun printOrderKot(order: SalesOrderEntity) {
+        val cfg = uiState.value.settings
+        if (!cfg.hasPrinter) {
+            _toasts.tryEmit("No printer paired. Open Setup → Thermal Printer.")
+            return
+        }
+        viewModelScope.launch {
+            _isPrinting.value = true
+            val res = EscPosPrinterManager.printKot(
+                context = appContext,
+                printerMac = cfg.printerMac,
+                order = order,
+                paperWidthChars = cfg.paperWidthChars,
+                autoCut = cfg.autoCutEnabled
+            )
+            _isPrinting.value = false
+            res.fold(
+                onSuccess = { _toasts.tryEmit("KOT printed for ${order.orderId}") },
+                onFailure = { _toasts.tryEmit("KOT print failed: ${it.message}") }
+            )
+        }
     }
 
     fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    fun currentMonthKey(): String = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+    fun currentYearKey(): String = SimpleDateFormat("yyyy", Locale.US).format(Date())
 }

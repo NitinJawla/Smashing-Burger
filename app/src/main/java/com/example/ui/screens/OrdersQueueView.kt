@@ -22,13 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Whatshot
@@ -62,6 +61,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.SalesOrderEntity
 import com.example.data.repository.CartLine
+import com.example.data.repository.computeOrderTotals
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatInr
 import com.example.ui.theme.PureWhite
@@ -177,7 +177,10 @@ fun OrdersQueueView(
                 items(filtered, key = { it.orderId }) { order ->
                     OrderTicketCard(
                         order = order,
+                        hasPrinter = state.settings.hasPrinter,
                         onToggleStatus = { viewModel.toggleOrderStatus(order) },
+                        onPrintBill = { viewModel.printOrderBill(order) },
+                        onPrintKot = { viewModel.printOrderKot(order) },
                         onEdit = { orderToEdit = order },
                         onDelete = { orderToDelete = order }
                     )
@@ -211,9 +214,9 @@ fun OrdersQueueView(
                 Text(
                     "Delete ${target.orderId} (${formatInr(target.grossAmount)})?\n\n" +
                         if (state.isTestingMode) {
-                            "This restores sandbox stock only. Live database and Google Sheets are untouched."
+                            "This deletes the order from Testing Sandbox only. Live database and Google Sheets are untouched."
                         } else {
-                            "This will restore used raw materials back into Inventory and remove the order from Google Sheets."
+                            "This will permanently remove the order from the app and from Google Sheets."
                         },
                     style = MaterialTheme.typography.bodyMedium
                 )
@@ -241,7 +244,10 @@ fun OrdersQueueView(
 @Composable
 private fun OrderTicketCard(
     order: SalesOrderEntity,
+    hasPrinter: Boolean,
     onToggleStatus: () -> Unit,
+    onPrintBill: () -> Unit,
+    onPrintKot: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -387,6 +393,39 @@ private fun OrderTicketCard(
                     )
                 }
             }
+
+            if (hasPrinter) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = onPrintBill,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("print_bill_${order.orderId}")
+                    ) {
+                        Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Print Bill", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                    OutlinedButton(
+                        onClick = onPrintKot,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("print_kot_${order.orderId}")
+                    ) {
+                        Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Print KOT", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
         }
     }
 }
@@ -412,22 +451,11 @@ private fun EditOrderSheetContent(
     val categories = remember(state.menuItems) {
         listOf("All") + state.menuItems.map { it.category }.distinct()
     }
-    val filteredMenu = remember(state.menuItems, menuCategory, menuSearchQuery) {
-        state.menuItems.filter { item ->
-            val matchesCat = menuCategory == "All" || item.category == menuCategory
-            val matchesSearch = menuSearchQuery.isBlank() ||
-                item.name.contains(menuSearchQuery, ignoreCase = true) ||
-                item.description.contains(menuSearchQuery, ignoreCase = true)
-            matchesCat && matchesSearch
-        }
-    }
-
-    val totalQty = lines.sumOf { it.qty }
-    val gross = lines.sumOf { it.lineTotal }
-    val gstRate = if (state.settings.gstInclusive) state.settings.gstRatePercent else 0.0
-    val netRev = if (gstRate > 0.0) gross / (1.0 + gstRate / 100.0) else gross
-    val cogs = lines.sumOf { it.lineCogs }
-    val profit = netRev - cogs
+    val totals = computeOrderTotals(lines, state.settings.gstInclusive, state.settings.gstRatePercent)
+    val totalQty = totals.totalQty
+    val gross = totals.gross
+    val cogs = totals.totalCogs
+    val profit = totals.netProfit
 
     if (showAddMenu) {
         Column(
@@ -480,94 +508,41 @@ private fun EditOrderSheetContent(
 
             Spacer(modifier = Modifier.height(6.dp))
 
-            OutlinedTextField(
-                value = menuSearchQuery,
-                onValueChange = { menuSearchQuery = it },
-                placeholder = { Text("Search burgers, frankies, mojitos…") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (menuSearchQuery.isNotEmpty()) {
-                        IconButton(onClick = { menuSearchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
+            MenuItemPickerSection(
+                menuItems = state.menuItems,
+                categories = categories,
+                selectedCategory = menuCategory,
+                onCategorySelected = { menuCategory = it },
+                searchQuery = menuSearchQuery,
+                onSearchQueryChange = { menuSearchQuery = it },
+                gstInclusive = state.settings.gstInclusive,
+                gstRate = state.settings.gstRatePercent,
+                qtyForItem = { id -> lines.filter { it.menuItem.id == id }.sumOf { it.qty } },
+                onAdd = { m ->
+                    val list = lines.toMutableList()
+                    val idx = list.indexOfFirst { it.menuItem.id == m.id && !it.extraCheese && !it.makeSpicier }
+                    if (idx >= 0) list[idx] = list[idx].copy(qty = list[idx].qty + 1)
+                    else list.add(CartLine(m, 1))
+                    lines = list
+                },
+                onRemove = { m ->
+                    val list = lines.toMutableList()
+                    val idx = list.indexOfLast { it.menuItem.id == m.id }
+                    if (idx >= 0) {
+                        val line = list[idx]
+                        if (line.qty <= 1) list.removeAt(idx)
+                        else list[idx] = line.copy(qty = line.qty - 1)
+                        lines = list
                     }
                 },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
+                searchTestTag = "edit_order_menu_search",
+                catTagPrefix = "edit_order_cat_",
+                horizontalPadding = 0.dp,
+                bottomPadding = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("edit_order_menu_search")
+                    .height(440.dp)
             )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(categories) { cat ->
-                    FilterChip(
-                        selected = cat == menuCategory,
-                        onClick = { menuCategory = cat },
-                        label = { Text(cat, fontWeight = FontWeight.Bold) },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SmashingAmber,
-                            selectedLabelColor = SmashingAmberInk
-                        ),
-                        modifier = Modifier.testTag("edit_order_cat_${cat.lowercase()}")
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(400.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(bottom = 12.dp)
-            ) {
-                items(filteredMenu, key = { it.id }) { m ->
-                    val qtyInOrder = lines.filter { it.menuItem.id == m.id }.sumOf { it.qty }
-                    MenuPosCard(
-                        item = m,
-                        qty = qtyInOrder,
-                        gstInclusive = state.settings.gstInclusive,
-                        gstRate = state.settings.gstRatePercent,
-                        onAdd = {
-                            val list = lines.toMutableList()
-                            val idx = list.indexOfFirst { it.menuItem.id == m.id && !it.extraCheese && !it.makeSpicier }
-                            if (idx >= 0) list[idx] = list[idx].copy(qty = list[idx].qty + 1)
-                            else list.add(CartLine(m, 1))
-                            lines = list
-                        },
-                        onRemove = {
-                            val list = lines.toMutableList()
-                            val idx = list.indexOfLast { it.menuItem.id == m.id }
-                            if (idx >= 0) {
-                                val line = list[idx]
-                                if (line.qty <= 1) list.removeAt(idx)
-                                else list[idx] = line.copy(qty = line.qty - 1)
-                                lines = list
-                            }
-                        }
-                    )
-                }
-                if (filteredMenu.isEmpty()) {
-                    item {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 36.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                "No menu items match \"$menuSearchQuery\"",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
 
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
@@ -783,7 +758,7 @@ private fun EditOrderSheetContent(
                 .height(50.dp)
                 .testTag("save_edited_order_button")
         ) {
-            Text("Save Changes & Adjust Stock", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+            Text("Save Order Changes", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
         }
     }
 }

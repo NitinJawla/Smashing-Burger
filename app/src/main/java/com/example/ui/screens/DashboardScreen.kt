@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,34 +21,35 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
-import androidx.compose.material.icons.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MoneyOff
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.TrendingUp
-import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.data.local.SmashingSeedData
 import com.example.ui.components.KpiMetricCard
 import com.example.ui.components.MonthlyBarPoint
 import com.example.ui.components.OwnerSpendSplitBar
 import com.example.ui.components.RevenueVsExpenseBarChart
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatInr
-import com.example.ui.components.formatQty
 import com.example.ui.theme.SmashingAmber
 import com.example.ui.theme.SmashingAmberInk
 import com.example.ui.theme.SmashingAmberSoft
@@ -65,95 +65,114 @@ import com.example.ui.viewmodel.DashboardTimeframe
 import com.example.ui.viewmodel.MainUiState
 import com.example.ui.viewmodel.MainViewModel
 
+private val MONTH_NAMES = listOf(
+    "01" to "Jan", "02" to "Feb", "03" to "Mar", "04" to "Apr",
+    "05" to "May", "06" to "Jun", "07" to "Jul", "08" to "Aug",
+    "09" to "Sep", "10" to "Oct", "11" to "Nov", "12" to "Dec"
+)
+
 @Composable
 fun DashboardScreen(
     state: MainUiState,
     viewModel: MainViewModel,
-    onJumpToRestock: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val today = remember { viewModel.todayIso() }
-    val opsHistory = remember(state.monthlyHistory) {
-        state.monthlyHistory.filter { !it.isCapitalPeriod }
+    val currentMonth = remember { viewModel.currentMonthKey() }
+    val currentYear = remember { viewModel.currentYearKey() }
+
+    val availableYears = remember(state.salesOrders, state.expenses, currentYear) {
+        (state.salesOrders.map { it.yearKey } +
+            state.expenses.map { it.yearKey } +
+            listOf(currentYear))
+            .filter { it.length == 4 }
+            .distinct()
+            .sortedDescending()
+    }
+    var selectedYear by remember(currentYear) { mutableStateOf(currentYear) }
+    if (selectedYear !in availableYears && availableYears.isNotEmpty()) {
+        selectedYear = availableYears.first()
     }
 
-    val liveSalesByMonth = remember(state.salesOrders) {
-        state.salesOrders.groupBy { it.monthKey }.mapValues { e -> e.value.sumOf { it.grossAmount } }
-    }
-    val liveExpByMonth = remember(state.expenses) {
-        state.expenses.filter { !it.isHistoricalSeed }.groupBy { it.monthKey }.mapValues { e -> e.value.sumOf { it.amount } }
-    }
-
-    val (displaySales, displayExp, displayProfit, displayItems) = remember(
-        state.timeframe, state.salesOrders, state.expenses, opsHistory
-    ) {
+    val filteredOrders = remember(state.timeframe, state.salesOrders, today, currentMonth, selectedYear) {
         when (state.timeframe) {
-            DashboardTimeframe.TODAY -> {
-                val todayOrders = state.salesOrders.filter { it.dateIso == today }
-                val todayExp = state.expenses.filter { !it.isHistoricalSeed && it.dateIso == today }
-                val rev = todayOrders.sumOf { it.grossAmount }
-                val exp = todayExp.sumOf { it.amount }
-                val profit = todayOrders.sumOf { it.netProfit }
-                val items = todayOrders.sumOf { it.totalQty }
-                listOf(rev, exp, profit, items.toDouble())
-            }
-            DashboardTimeframe.DEC -> {
-                val base = opsHistory.find { it.monthKey == "2026-12" }
-                val rev = (base?.baseSales ?: 0.0) + (liveSalesByMonth["2026-12"] ?: 0.0)
-                val exp = (base?.baseExpenses ?: 0.0) + (liveExpByMonth["2026-12"] ?: 0.0)
-                val items = (base?.totalItemsSold ?: 0) + state.salesOrders.filter { it.monthKey == "2026-12" }.sumOf { it.totalQty }
-                listOf(rev, exp, rev - exp, items.toDouble())
-            }
-            DashboardTimeframe.NOV -> {
-                val base = opsHistory.find { it.monthKey == "2026-11" }
-                val rev = (base?.baseSales ?: 0.0) + (liveSalesByMonth["2026-11"] ?: 0.0)
-                val exp = (base?.baseExpenses ?: 0.0) + (liveExpByMonth["2026-11"] ?: 0.0)
-                val items = (base?.totalItemsSold ?: 0) + state.salesOrders.filter { it.monthKey == "2026-11" }.sumOf { it.totalQty }
-                listOf(rev, exp, rev - exp, items.toDouble())
-            }
-            DashboardTimeframe.OCT -> {
-                val base = opsHistory.find { it.monthKey == "2026-10" }
-                val rev = (base?.baseSales ?: 0.0) + (liveSalesByMonth["2026-10"] ?: 0.0)
-                val exp = (base?.baseExpenses ?: 0.0) + (liveExpByMonth["2026-10"] ?: 0.0)
-                val items = (base?.totalItemsSold ?: 0) + state.salesOrders.filter { it.monthKey == "2026-10" }.sumOf { it.totalQty }
-                listOf(rev, exp, rev - exp, items.toDouble())
-            }
-            DashboardTimeframe.ALL_OPS -> {
-                val rev = opsHistory.sumOf { it.baseSales } + state.salesOrders.sumOf { it.grossAmount }
-                val exp = opsHistory.sumOf { it.baseExpenses } + state.expenses.filter { !it.isHistoricalSeed }.sumOf { it.amount }
-                val items = opsHistory.sumOf { it.totalItemsSold } + state.salesOrders.sumOf { it.totalQty }
-                listOf(rev, exp, rev - exp, items.toDouble())
-            }
+            DashboardTimeframe.TODAY -> state.salesOrders.filter { it.dateIso == today }
+            DashboardTimeframe.THIS_MONTH -> state.salesOrders.filter { it.monthKey == currentMonth }
+            DashboardTimeframe.THIS_YEAR -> state.salesOrders.filter { it.yearKey == selectedYear }
+            DashboardTimeframe.ALL_TIME -> state.salesOrders
         }
     }
 
-    val chartPoints = remember(opsHistory, liveSalesByMonth, liveExpByMonth) {
-        opsHistory.map { m ->
+    val filteredExpenses = remember(state.timeframe, state.expenses, today, currentMonth, selectedYear) {
+        when (state.timeframe) {
+            DashboardTimeframe.TODAY -> state.expenses.filter { it.dateIso == today }
+            DashboardTimeframe.THIS_MONTH -> state.expenses.filter { it.monthKey == currentMonth }
+            DashboardTimeframe.THIS_YEAR -> state.expenses.filter { it.yearKey == selectedYear }
+            DashboardTimeframe.ALL_TIME -> state.expenses
+        }
+    }
+
+    val displaySales = remember(filteredOrders) { filteredOrders.sumOf { it.grossAmount } }
+    val displayExp = remember(filteredExpenses) { filteredExpenses.sumOf { it.amount } }
+    val displayContribution = remember(filteredOrders) { filteredOrders.sumOf { it.netProfit } }
+    val displayOperatingProfit = remember(filteredOrders, filteredExpenses) {
+        filteredOrders.sumOf { it.netRevenue - it.totalCogs } - filteredExpenses.sumOf { it.amount }
+    }
+    val displayItems = remember(filteredOrders) { filteredOrders.sumOf { it.totalQty } }
+
+    // Monthly chart points for the selected year (shows months with activity, or current month if empty)
+    val chartPoints = remember(state.salesOrders, state.expenses, selectedYear) {
+        val salesByMonth = state.salesOrders
+            .filter { it.yearKey == selectedYear }
+            .groupBy { it.monthKey }
+            .mapValues { e -> e.value.sumOf { it.grossAmount } }
+        val expByMonth = state.expenses
+            .filter { it.yearKey == selectedYear }
+            .groupBy { it.monthKey }
+            .mapValues { e -> e.value.sumOf { it.amount } }
+
+        val activeMonths = (salesByMonth.keys + expByMonth.keys).distinct().sorted()
+        activeMonths.map { mk ->
+            val mm = mk.takeLast(2)
+            val label = MONTH_NAMES.find { it.first == mm }?.second ?: mm
             MonthlyBarPoint(
-                label = m.label.replace(" 2026", ""),
-                revenue = m.baseSales + (liveSalesByMonth[m.monthKey] ?: 0.0),
-                expenses = m.baseExpenses + (liveExpByMonth[m.monthKey] ?: 0.0)
+                label = label,
+                revenue = salesByMonth[mk] ?: 0.0,
+                expenses = expByMonth[mk] ?: 0.0
             )
         }
     }
 
-    val jatinTotal = SmashingSeedData.historicalJatinTotal +
-        state.expenses.filter { !it.isHistoricalSeed && it.paidBy == "Jatin" }.sumOf { it.amount }
-    val aakashTotal = SmashingSeedData.historicalAakashTotal +
-        state.expenses.filter { !it.isHistoricalSeed && it.paidBy == "Aakash" }.sumOf { it.amount }
+    val jatinTotal = remember(filteredExpenses) {
+        filteredExpenses.filter { it.paidBy == "Jatin" }.sumOf { it.amount }
+    }
+    val aakashTotal = remember(filteredExpenses) {
+        filteredExpenses.filter { it.paidBy == "Aakash" }.sumOf { it.amount }
+    }
+    val cartCashTotal = remember(filteredExpenses) {
+        filteredExpenses.filter { it.paidBy == "Cart Cash" }.sumOf { it.amount }
+    }
+
+    val bestSellers = remember(filteredOrders, state.settings.gstInclusive, state.settings.gstRatePercent) {
+        state.computeBestSellers(filteredOrders)
+    }
+
+    val activePayroll = if (state.monthlyPayrollTotal > 0.0) state.monthlyPayrollTotal else state.settings.monthlyLabourBudget
 
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Timeframe chips
         item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(DashboardTimeframe.entries) { tf ->
+                    val label = if (tf == DashboardTimeframe.THIS_YEAR) "Year $selectedYear" else tf.label
                     FilterChip(
                         selected = state.timeframe == tf,
                         onClick = { viewModel.setTimeframe(tf) },
-                        label = { Text(tf.label, fontWeight = FontWeight.SemiBold) },
+                        label = { Text(label, fontWeight = FontWeight.SemiBold) },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = SmashingAmber,
                             selectedLabelColor = SmashingAmberInk
@@ -163,13 +182,47 @@ fun DashboardScreen(
             }
         }
 
+        // Year switcher (for multi-year decade-long operation)
+        if (availableYears.size > 1 || state.timeframe == DashboardTimeframe.THIS_YEAR) {
+            item {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    item {
+                        Icon(
+                            Icons.Rounded.CalendarMonth,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                    items(availableYears) { yr ->
+                        FilterChip(
+                            selected = selectedYear == yr,
+                            onClick = {
+                                selectedYear = yr
+                                viewModel.setTimeframe(DashboardTimeframe.THIS_YEAR)
+                            },
+                            label = { Text(yr, fontWeight = FontWeight.Bold) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SmashingBlueSoft,
+                                selectedLabelColor = SmashingBlue
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4 KPI Cards (100% live — starts fresh at ₹0)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     KpiMetricCard(
                         label = "Revenue",
                         value = formatInr(displaySales),
-                        caption = if (state.timeframe == DashboardTimeframe.TODAY) "${state.salesOrders.count { it.dateIso == today }} live orders" else "Incl. attached tracker",
+                        caption = "${filteredOrders.size} order${if (filteredOrders.size == 1) "" else "s"}",
                         icon = Icons.Rounded.TrendingUp,
                         accentColor = SmashingGreen,
                         accentBg = SmashingGreenSoft,
@@ -178,7 +231,7 @@ fun DashboardScreen(
                     KpiMetricCard(
                         label = "Expenses",
                         value = formatInr(displayExp),
-                        caption = "Kitchen, Chef & Ops",
+                        caption = "${filteredExpenses.size} entr${if (filteredExpenses.size == 1) "y" else "ies"}",
                         icon = Icons.Rounded.MoneyOff,
                         accentColor = SmashingRed,
                         accentBg = SmashingRedSoft,
@@ -186,11 +239,16 @@ fun DashboardScreen(
                     )
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    val isPositive = displayProfit >= 0
+                    val netVal = if (state.timeframe == DashboardTimeframe.TODAY && displayExp == 0.0) {
+                        displayContribution
+                    } else {
+                        displayOperatingProfit
+                    }
+                    val isPositive = netVal >= 0
                     KpiMetricCard(
-                        label = if (state.timeframe == DashboardTimeframe.TODAY) "Gross Profit" else "Net Balance",
-                        value = formatInr(displayProfit),
-                        caption = if (isPositive) "Contribution positive" else "Capex / High spend",
+                        label = if (state.timeframe == DashboardTimeframe.TODAY && displayExp == 0.0) "Order Margin" else "Net Profit",
+                        value = formatInr(netVal),
+                        caption = if (displaySales == 0.0 && displayExp == 0.0) "Fresh start" else if (isPositive) "Profitable period" else "Expenses > Margin",
                         icon = Icons.Rounded.AccountBalance,
                         accentColor = if (isPositive) SmashingGreen else SmashingOrange,
                         accentBg = if (isPositive) SmashingGreenSoft else SmashingOrangeSoft,
@@ -198,7 +256,7 @@ fun DashboardScreen(
                     )
                     KpiMetricCard(
                         label = "Items Sold",
-                        value = displayItems.toInt().toString(),
+                        value = displayItems.toString(),
                         caption = if (displayItems > 0) "Avg ${formatInr(displaySales / displayItems)}/item" else "No orders yet",
                         icon = Icons.Rounded.ReceiptLong,
                         accentColor = SmashingBlue,
@@ -209,6 +267,7 @@ fun DashboardScreen(
             }
         }
 
+        // Dynamic Monthly Revenue vs Expenses Chart
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -217,22 +276,55 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Revenue vs. Expenses", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        "Live Oct–Dec 2026 operating performance + app orders",
+                        "Revenue vs. Expenses ($selectedYear)",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        "Live monthly performance partitioned by year",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    RevenueVsExpenseBarChart(points = chartPoints)
+                    if (chartPoints.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                Icons.Rounded.BarChart,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                "Fresh Ledger Ready for $selectedYear",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "Log your first order in POS or expense in Spend to populate monthly charts automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
+                        }
+                    } else {
+                        RevenueVsExpenseBarChart(points = chartPoints)
+                    }
                 }
             }
         }
 
-        // High-Contrast Labour-Cost Sensitivity Card (explicit dark ink on soft amber)
+        // Labour Sensitivity Card (computed live from active staff payroll)
         item {
-            val monthlyVol = if (displayItems > 0 && state.timeframe != DashboardTimeframe.TODAY) displayItems else 1083.0
-            val labourPerItem = state.settings.monthlyLabourBudget / monthlyVol.coerceAtLeast(1.0)
+            val monthlyVol = if (displayItems > 0 && state.timeframe == DashboardTimeframe.THIS_MONTH) displayItems else 1000
+            val labourPerItem = activePayroll / monthlyVol.coerceAtLeast(1)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = SmashingAmberSoft,
@@ -241,13 +333,13 @@ fun DashboardScreen(
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        "Chef Labour Sensitivity (${formatInr(state.settings.monthlyLabourBudget)}/mo)",
+                        "Staff Payroll Sensitivity (${formatInr(activePayroll)}/mo)",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = SmashingAmberInk
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "At ${monthlyVol.toInt()} items/month, labour adds ${formatInr(labourPerItem, true)} per item. At 1,500 items/month it drops to ${formatInr(state.settings.monthlyLabourBudget / 1500.0, true)}.",
+                        "At $monthlyVol items/month, payroll adds ${formatInr(labourPerItem, true)} per item. At 1,500 items/month it drops to ${formatInr(activePayroll / 1500.0, true)}.",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = SmashingAmberInk
                     )
@@ -255,6 +347,7 @@ fun DashboardScreen(
             }
         }
 
+        // Live Best Sellers
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -267,104 +360,62 @@ fun DashboardScreen(
                         Icon(Icons.Rounded.LocalFireDepartment, contentDescription = null, tint = SmashingRed, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            if (state.salesOrders.isNotEmpty()) "Live Best Sellers" else "Top Profit Champions",
+                            "Live Best Sellers",
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                     Text(
-                        if (state.salesOrders.isNotEmpty()) "Ranked by orders placed in POS" else "Start taking orders in POS to rank live sales",
+                        if (bestSellers.isNotEmpty()) "Ranked by units sold in selected period" else "No sales logged yet in this period",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    state.bestSellers.forEachIndexed { idx, stat ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(28.dp)
-                                    .clip(CircleShape)
-                                    .background(if (idx == 0) SmashingAmber else MaterialTheme.colorScheme.surfaceVariant),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (idx == 0) SmashingAmberInk else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(stat.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
-                                Text(
-                                    if (stat.qty > 0) "${stat.qty} sold • Rev ${formatInr(stat.revenue)}" else "Menu price ${formatInr(stat.revenue)}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            StatusPill(
-                                text = "+${formatInr(stat.profit)} ${if (stat.qty > 0) "profit" else "/unit"}",
-                                backgroundColor = SmashingGreenSoft,
-                                contentColor = SmashingGreen
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, if (state.lowStockItems.isNotEmpty()) SmashingRed else MaterialTheme.colorScheme.outline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.WarningAmber,
-                            contentDescription = null,
-                            tint = if (state.lowStockItems.isNotEmpty()) SmashingRed else SmashingGreen,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Low Stock Alerts (${state.lowStockItems.size})", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
-                    if (state.lowStockItems.isEmpty()) {
+                    if (bestSellers.isEmpty()) {
                         Text(
-                            "All raw materials are above reorder levels.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = SmashingGreen
+                            "Start placing orders in POS — your top-selling burgers, frankies, and meals will automatically rank here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     } else {
-                        state.lowStockItems.forEach { item ->
+                        bestSellers.forEachIndexed { idx, stat ->
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onJumpToRestock(item.id) }
                                     .padding(vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                Box(
+                                    modifier = Modifier
+                                        .size(28.dp)
+                                        .clip(CircleShape)
+                                        .background(if (idx == 0) SmashingAmber else MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Text(
-                                        "${formatQty(item.currentStock)} ${item.unit} left (Min ${formatQty(item.reorderLevel)})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = SmashingRed
+                                        text = "${idx + 1}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (idx == 0) SmashingAmberInk else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
-                                TextButton(onClick = { onJumpToRestock(item.id) }) {
-                                    Text("Restock", color = SmashingRed, fontWeight = FontWeight.Bold)
-                                    Icon(Icons.Rounded.ArrowForward, contentDescription = null, tint = SmashingRed, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        stat.name,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        "${stat.qty} sold • Rev ${formatInr(stat.revenue)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
+                                StatusPill(
+                                    text = "+${formatInr(stat.profit)}",
+                                    backgroundColor = SmashingGreenSoft,
+                                    contentColor = SmashingGreen
+                                )
                             }
                         }
                     }
@@ -372,6 +423,7 @@ fun DashboardScreen(
             }
         }
 
+        // Live Owner Spend Split
         item {
             Surface(
                 shape = RoundedCornerShape(20.dp),
@@ -380,14 +432,22 @@ fun DashboardScreen(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
-                    Text("Operating Spend Split", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                    Text("Owner Spend Split", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        "Cumulative Oct–Dec 2026 payments by partner",
+                        "Live breakdown of logged expenses for the selected period",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     OwnerSpendSplitBar(jatinTotal = jatinTotal, aakashTotal = aakashTotal)
+                    if (cartCashTotal > 0.0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            "Cart Cash spent: ${formatInr(cartCashTotal)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

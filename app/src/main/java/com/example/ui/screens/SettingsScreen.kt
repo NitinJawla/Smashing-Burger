@@ -90,7 +90,6 @@ import com.example.ui.theme.SmashingPurple
 import com.example.ui.theme.SmashingPurpleSoft
 import com.example.ui.theme.SmashingRed
 import com.example.ui.theme.SmashingRedSoft
-import com.example.ui.viewmodel.AppMode
 import com.example.ui.viewmodel.MainUiState
 import com.example.ui.viewmodel.MainViewModel
 import com.example.util.AppIconOption
@@ -179,6 +178,15 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+
+        // --- Bluetooth Thermal Printer (Posiflow KP307-UEWB 80mm ESC/POS) ---
+        item {
+            PrinterSettingsCard(
+                state = state,
+                viewModel = viewModel,
+                onShowMessage = onShowMessage
+            )
         }
 
         // --- App Icon Customizer (Real Android activity-alias switching) ---
@@ -401,7 +409,7 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (githubConfigured) {
-                            "Check for updates published to your team's locked release channel."
+                            "Every push builds one Testing APK. Promote the tested build to Live on GitHub when ready."
                         } else {
                             "Update source is locked and managed by admin. Once configured, updates download and install right here."
                         },

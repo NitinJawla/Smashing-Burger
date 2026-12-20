@@ -228,33 +228,29 @@ fun ExpensesScreen(
                                     .testTag("expense_desc_input")
                             )
                             Spacer(modifier = Modifier.height(10.dp))
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                OutlinedTextField(
-                                    value = amountText,
-                                    onValueChange = { amountText = it },
-                                    label = { Text("Amount (₹)") },
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("expense_amount_input")
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    payers.take(2).forEach { p ->
-                                        FilterChip(
-                                            selected = paidBy == p,
-                                            onClick = { paidBy = p },
-                                            label = { Text(p, fontWeight = FontWeight.SemiBold) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = SmashingAmber,
-                                                selectedLabelColor = SmashingAmberInk
-                                            )
+                            OutlinedTextField(
+                                value = amountText,
+                                onValueChange = { amountText = it },
+                                label = { Text("Amount (₹)") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("expense_amount_input")
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(payers) { p ->
+                                    FilterChip(
+                                        selected = paidBy == p,
+                                        onClick = { paidBy = p },
+                                        label = { Text(p, fontWeight = FontWeight.SemiBold) },
+                                        colors = FilterChipDefaults.filterChipColors(
+                                            selectedContainerColor = SmashingAmber,
+                                            selectedLabelColor = SmashingAmberInk
                                         )
-                                    }
+                                    )
                                 }
                             }
                             Spacer(modifier = Modifier.height(12.dp))
@@ -280,7 +276,7 @@ fun ExpensesScreen(
                                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    if (state.isTestingMode) "Save Expense (Sandbox)" else "Add & Sync to Expenses_Salary",
+                                    if (state.isTestingMode) "Save Expense (Sandbox)" else "Add & Sync Expense",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -303,7 +299,7 @@ fun ExpensesScreen(
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(listOf("All", "Chef", "Kitchen", "Restock", "Business", "Rent", "Utilities")) { f ->
+                        items(listOf("All", "Chef", "Kitchen", "Business", "Rent", "Utilities", "Marketing", "Supplies")) { f ->
                             FilterChip(
                                 selected = filterCat == f,
                                 onClick = { filterCat = f },
@@ -317,8 +313,26 @@ fun ExpensesScreen(
                     }
                 }
 
-                items(filteredExpenses, key = { it.expenseId }) { entry ->
-                    ExpenseLedgerCard(entry)
+                if (filteredExpenses.isEmpty()) {
+                    item {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "No expenses recorded yet. Start fresh by logging kitchen spend, rent, utilities, or staff salaries above.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(filteredExpenses, key = { it.expenseId }) { entry ->
+                        ExpenseLedgerCard(entry)
+                    }
                 }
 
                 item { Spacer(modifier = Modifier.height(20.dp)) }
@@ -331,7 +345,7 @@ fun ExpensesScreen(
 private fun ExpenseLedgerCard(entry: ExpenseEntryEntity) {
     val (bg, fg) = when (entry.category) {
         "Chef" -> SmashingBlueSoft to SmashingBlue
-        "Restock" -> SmashingGreenSoft to SmashingGreen
+        "Supplies" -> SmashingGreenSoft to SmashingGreen
         "Rent", "Utilities" -> SmashingRedSoft to SmashingRed
         "Business", "Marketing" -> SmashingAmberSoft to SmashingAmberInk
         else -> SmashingOrangeSoft to SmashingOrange

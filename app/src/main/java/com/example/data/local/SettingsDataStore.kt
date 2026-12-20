@@ -29,8 +29,16 @@ data class AppSettings(
     val updateChannel: UpdateChannel = UpdateChannel.LIVE,
     val installedReleaseTag: String = "v1.0.0",
     val lastUpdateCheckMs: Long = 0L,
-    val selectedIconId: String = "classic"
-)
+    val selectedIconId: String = "classic",
+    val printerName: String = "",
+    val printerMac: String = "",
+    val paperWidthChars: Int = 48,
+    val autoCutEnabled: Boolean = true,
+    val printBillOnSubmit: Boolean = false,
+    val printKotOnSubmit: Boolean = false
+) {
+    val hasPrinter: Boolean get() = printerMac.isNotBlank()
+}
 
 class SettingsDataStore(private val context: Context) {
 
@@ -48,6 +56,12 @@ class SettingsDataStore(private val context: Context) {
         val INSTALLED_RELEASE_TAG = stringPreferencesKey("installed_release_tag")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val SELECTED_ICON_ID = stringPreferencesKey("selected_icon_id")
+        val PRINTER_NAME = stringPreferencesKey("printer_name")
+        val PRINTER_MAC = stringPreferencesKey("printer_mac")
+        val PAPER_WIDTH_CHARS = stringPreferencesKey("paper_width_chars")
+        val AUTO_CUT_ENABLED = booleanPreferencesKey("auto_cut_enabled")
+        val PRINT_BILL_ON_SUBMIT = booleanPreferencesKey("print_bill_on_submit")
+        val PRINT_KOT_ON_SUBMIT = booleanPreferencesKey("print_kot_on_submit")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -72,12 +86,14 @@ class SettingsDataStore(private val context: Context) {
             updateChannel = channel,
             installedReleaseTag = prefs[Keys.INSTALLED_RELEASE_TAG] ?: "v1.0.0",
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
-            selectedIconId = prefs[Keys.SELECTED_ICON_ID] ?: "classic"
+            selectedIconId = prefs[Keys.SELECTED_ICON_ID] ?: "classic",
+            printerName = prefs[Keys.PRINTER_NAME] ?: "",
+            printerMac = prefs[Keys.PRINTER_MAC] ?: "",
+            paperWidthChars = prefs[Keys.PAPER_WIDTH_CHARS]?.toIntOrNull()?.takeIf { it == 32 || it == 48 } ?: 48,
+            autoCutEnabled = prefs[Keys.AUTO_CUT_ENABLED] ?: true,
+            printBillOnSubmit = prefs[Keys.PRINT_BILL_ON_SUBMIT] ?: false,
+            printKotOnSubmit = prefs[Keys.PRINT_KOT_ON_SUBMIT] ?: false
         )
-    }
-
-    suspend fun saveAppsScriptUrl(url: String) {
-        context.dataStore.edit { it[Keys.APPS_SCRIPT_URL] = url.trim() }
     }
 
     suspend fun saveGstSettings(inclusive: Boolean, ratePercent: Double) {
@@ -91,8 +107,22 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { it[Keys.LABOUR_BUDGET] = amount.coerceAtLeast(0.0) }
     }
 
-    suspend fun saveDefaultPaidBy(name: String) {
-        context.dataStore.edit { it[Keys.DEFAULT_PAID_BY] = name }
+    suspend fun savePrinterSettings(
+        name: String,
+        mac: String,
+        paperWidthChars: Int,
+        autoCut: Boolean,
+        autoPrintBill: Boolean,
+        autoPrintKot: Boolean
+    ) {
+        context.dataStore.edit {
+            it[Keys.PRINTER_NAME] = name.trim()
+            it[Keys.PRINTER_MAC] = mac.trim()
+            it[Keys.PAPER_WIDTH_CHARS] = (if (paperWidthChars == 32) 32 else 48).toString()
+            it[Keys.AUTO_CUT_ENABLED] = autoCut
+            it[Keys.PRINT_BILL_ON_SUBMIT] = autoPrintBill
+            it[Keys.PRINT_KOT_ON_SUBMIT] = autoPrintKot
+        }
     }
 
     suspend fun saveSyncResult(epochMs: Long, status: String) {

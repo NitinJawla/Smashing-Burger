@@ -1,7 +1,7 @@
 package com.example.data.remote
 
+import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntryEntity
-import com.example.data.local.InventoryItemEntity
 import com.example.data.local.MenuItemEntity
 import com.example.data.local.SalesOrderEntity
 import kotlinx.coroutines.Dispatchers
@@ -15,12 +15,13 @@ import java.util.concurrent.TimeUnit
 
 data class SheetPingResult(
     val ok: Boolean,
-    val message: String
+    val message: String,
+    val version: String = ""
 )
 
 data class SheetSnapshot(
-    val inventory: List<InventoryItemEntity>,
-    val menuUpdates: List<Pair<String, Pair<Double, Double>>>
+    val menuItems: List<MenuItemEntity>,
+    val employees: List<EmployeeEntity>
 )
 
 class GoogleSheetsClient {
@@ -39,6 +40,17 @@ class GoogleSheetsClient {
         return clean.startsWith("https://script.google.com/") || clean.startsWith("https://script.googleusercontent.com/")
     }
 
+    private fun detectHtmlError(body: String): String? {
+        val head = body.trimStart().take(300).lowercase()
+        return when {
+            head.contains("accounts.google.com") || head.contains("signin") ->
+                "Google Sheet Web App requires login. Redeploy Apps Script with Execute as: Me & Who has access: Anyone."
+            head.startsWith("<!doctype html") || head.startsWith("<html") ->
+                "Apps Script returned an HTML page instead of JSON. Check Web App deployment ('Who has access: Anyone')."
+            else -> null
+        }
+    }
+
     suspend fun ping(webAppUrl: String): SheetPingResult = withContext(Dispatchers.IO) {
         if (!isValidAppsScriptUrl(webAppUrl)) {
             return@withContext SheetPingResult(false, "URL must start with https://script.google.com/")
@@ -54,9 +66,14 @@ class GoogleSheetsClient {
                 if (!resp.isSuccessful) {
                     return@withContext SheetPingResult(false, "HTTP ${resp.code}: Check deployment access ('Anyone')")
                 }
+                detectHtmlError(body)?.let { return@withContext SheetPingResult(false, it) }
                 val json = JSONObject(body)
                 if (json.optBoolean("ok", false)) {
-                    SheetPingResult(true, json.optString("message", "Connected to Google Sheet"))
+                    SheetPingResult(
+                        ok = true,
+                        message = json.optString("message", "Connected to Google Sheet"),
+                        version = json.optString("version", "")
+                    )
                 } else {
                     SheetPingResult(false, json.optString("error", "Apps Script returned an error"))
                 }
@@ -75,92 +92,107 @@ class GoogleSheetsClient {
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code} from Google Sheets")
+                detectHtmlError(body)?.let { error(it) }
                 val json = JSONObject(body)
                 if (!json.optBoolean("ok", false)) error(json.optString("error", "Sheet read error"))
 
-                val invList = mutableListOf<InventoryItemEntity>()
-                val invArray = json.optJSONArray("inventory")
-                if (invArray != null) {
-                    for (i in 0 until invArray.length()) {
-                        val o = invArray.getJSONObject(i)
-                        invList.add(
-                            InventoryItemEntity(
-                                id = o.getString("id"),
-                                name = o.getString("name"),
-                                category = o.optString("category", "Core"),
-                                unit = o.optString("unit", "pcs"),
-                                currentStock = o.optDouble("currentStock", 0.0),
-                                reorderLevel = o.optDouble("reorderLevel", 0.0),
-                                unitCost = o.optDouble("unitCost", 0.0),
-                                pricingSource = o.optString("pricingSource", "Confirmed")
-                            )
-                        )
-                    }
-                }
-
-                val menuUpdates = mutableListOf<Pair<String, Pair<Double, Double>>>()
+                val menuList = mutableListOf<MenuItemEntity>()
                 val menuArray = json.optJSONArray("menu")
                 if (menuArray != null) {
                     for (i in 0 until menuArray.length()) {
                         val o = menuArray.getJSONObject(i)
-                        menuUpdates.add(
-                            o.getString("id") to (o.optDouble("sellingPrice", 0.0) to o.optDouble("cogs", 0.0))
-                        )
+                        val id = o.optString("id", "").trim()
+                        if (id.isNotBlank()) {
+                            menuList.add(
+                                MenuItemEntity(
+                                    id = id,
+                                    name = o.optString("name", id),
+                                    category = o.optString("category", "Burgers"),
+                                    description = o.optString("description", ""),
+                                    sellingPrice = o.optDouble("sellingPrice", 0.0),
+                                    cogs = o.optDouble("cogs", 0.0),
+                                    isBestSeller = o.optBoolean("isBestSeller", false),
+                                    isNew = o.optBoolean("isNew", false),
+                                    costStatus = o.optString("costStatus", "Estimated"),
+                                    note = o.optString("note", ""),
+                                    active = o.optBoolean("active", true)
+                                )
+                            )
+                        }
                     }
                 }
-                SheetSnapshot(invList, menuUpdates)
+
+                val empList = mutableListOf<EmployeeEntity>()
+                val empArray = json.optJSONArray("employees")
+                if (empArray != null) {
+                    for (i in 0 until empArray.length()) {
+                        val o = empArray.getJSONObject(i)
+                        val id = o.optString("id", "").trim()
+                        if (id.isNotBlank()) {
+                            empList.add(
+                                EmployeeEntity(
+                                    id = id,
+                                    name = o.optString("name", id),
+                                    role = o.optString("role", "Chef"),
+                                    phone = o.optString("phone", ""),
+                                    monthlySalary = o.optDouble("monthlySalary", 0.0),
+                                    joiningDate = o.optString("joiningDate", ""),
+                                    status = o.optString("status", "Active"),
+                                    notes = o.optString("notes", "")
+                                )
+                            )
+                        }
+                    }
+                }
+
+                SheetSnapshot(menuItems = menuList, employees = empList)
             }
         }
     }
 
     suspend fun pushSale(
         webAppUrl: String,
-        order: SalesOrderEntity,
-        deductions: Map<String, Double>
+        order: SalesOrderEntity
     ): Result<Unit> = postJson(webAppUrl) {
         put("action", "record_sale")
         put("order", orderToJson(order))
-        put("deductions", JSONObject().apply { deductions.forEach { (k, v) -> put(k, v) } })
     }
 
     suspend fun updateOrder(
         webAppUrl: String,
-        order: SalesOrderEntity,
-        oldDeductions: Map<String, Double>,
-        newDeductions: Map<String, Double>
+        order: SalesOrderEntity
     ): Result<Unit> = postJson(webAppUrl) {
         put("action", "update_order")
         put("order", orderToJson(order))
-        put("oldDeductions", JSONObject().apply { oldDeductions.forEach { (k, v) -> put(k, v) } })
-        put("newDeductions", JSONObject().apply { newDeductions.forEach { (k, v) -> put(k, v) } })
     }
 
     suspend fun updateOrderStatus(
         webAppUrl: String,
         orderId: String,
+        monthKey: String,
         orderStatus: String
     ): Result<Unit> = postJson(webAppUrl) {
         put("action", "update_order_status")
         put("orderId", orderId)
+        put("monthKey", monthKey)
         put("orderStatus", orderStatus)
     }
 
     suspend fun deleteOrder(
         webAppUrl: String,
         orderId: String,
-        restoreDeductions: Map<String, Double>
+        monthKey: String
     ): Result<Unit> = postJson(webAppUrl) {
         put("action", "delete_order")
         put("orderId", orderId)
-        put("restoreDeductions", JSONObject().apply { restoreDeductions.forEach { (k, v) -> put(k, v) } })
+        put("monthKey", monthKey)
     }
 
     suspend fun pushExpense(
         webAppUrl: String,
-        expense: ExpenseEntryEntity,
-        isRestock: Boolean
+        expense: ExpenseEntryEntity
     ): Result<Unit> = postJson(webAppUrl) {
-        put("action", if (isRestock) "record_restock" else "record_expense")
+        put("action", "record_expense")
         put("expense", JSONObject().apply {
             put("expenseId", expense.expenseId)
             put("timestampMs", expense.timestampMs)
@@ -170,9 +202,17 @@ class GoogleSheetsClient {
             put("description", expense.description)
             put("paidBy", expense.paidBy)
             put("amount", expense.amount)
-            put("linkedInventoryId", expense.linkedInventoryId ?: "")
-            put("restockQty", expense.restockQty ?: 0.0)
         })
+    }
+
+    suspend fun deleteExpense(
+        webAppUrl: String,
+        expenseId: String,
+        monthKey: String
+    ): Result<Unit> = postJson(webAppUrl) {
+        put("action", "delete_expense")
+        put("expenseId", expenseId)
+        put("monthKey", monthKey)
     }
 
     suspend fun pushMenuItem(webAppUrl: String, item: MenuItemEntity): Result<Unit> = postJson(webAppUrl) {
@@ -181,25 +221,34 @@ class GoogleSheetsClient {
             put("id", item.id)
             put("name", item.name)
             put("category", item.category)
+            put("description", item.description)
             put("sellingPrice", item.sellingPrice)
             put("cogs", item.cogs)
             put("costStatus", item.costStatus)
             put("isBestSeller", item.isBestSeller)
+            put("isNew", item.isNew)
+            put("note", item.note)
+            put("active", item.active)
         })
     }
 
-    suspend fun pushInventoryItem(webAppUrl: String, item: InventoryItemEntity): Result<Unit> = postJson(webAppUrl) {
-        put("action", "upsert_inventory")
-        put("item", JSONObject().apply {
-            put("id", item.id)
-            put("name", item.name)
-            put("category", item.category)
-            put("unit", item.unit)
-            put("currentStock", item.currentStock)
-            put("reorderLevel", item.reorderLevel)
-            put("unitCost", item.unitCost)
-            put("pricingSource", item.pricingSource)
+    suspend fun pushEmployee(webAppUrl: String, employee: EmployeeEntity): Result<Unit> = postJson(webAppUrl) {
+        put("action", "upsert_employee")
+        put("employee", JSONObject().apply {
+            put("id", employee.id)
+            put("name", employee.name)
+            put("role", employee.role)
+            put("phone", employee.phone)
+            put("monthlySalary", employee.monthlySalary)
+            put("joiningDate", employee.joiningDate)
+            put("status", employee.status)
+            put("notes", employee.notes)
         })
+    }
+
+    suspend fun deleteEmployee(webAppUrl: String, id: String): Result<Unit> = postJson(webAppUrl) {
+        put("action", "delete_employee")
+        put("id", id)
     }
 
     private fun orderToJson(order: SalesOrderEntity): JSONObject = JSONObject().apply {
@@ -237,6 +286,7 @@ class GoogleSheetsClient {
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code}")
+                detectHtmlError(body)?.let { error(it) }
                 val json = JSONObject(body)
                 if (!json.optBoolean("ok", false)) {
                     error(json.optString("error", "Sheets sync failed"))

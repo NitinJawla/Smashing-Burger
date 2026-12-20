@@ -178,7 +178,7 @@ fun EnvironmentSelectorScreen(
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Real customer orders, inventory deductions, staff salaries, and live Google Sheets sync.",
+                        text = "Real customer orders, expenses, staff salaries, and live Google Sheets sync.",
                         style = MaterialTheme.typography.bodySmall,
                         color = SmashingAmberInk.copy(alpha = 0.8f)
                     )

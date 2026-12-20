@@ -4,14 +4,11 @@ import com.example.data.local.AppDao
 import com.example.data.local.AppSettings
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntryEntity
-import com.example.data.local.InventoryItemEntity
 import com.example.data.local.MenuItemEntity
-import com.example.data.local.MonthlyHistoryEntity
 import com.example.data.local.SalesOrderEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.SmashingSeedData
 import com.example.data.remote.GoogleSheetsClient
-import com.example.data.remote.SheetPingResult
 import com.example.data.remote.UpdateChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -40,6 +37,30 @@ data class CartLine(
     val lineCogs: Double get() = unitCogs * qty
 }
 
+data class OrderTotals(
+    val totalQty: Int,
+    val gross: Double,
+    val gstAmount: Double,
+    val netRevenue: Double,
+    val totalCogs: Double,
+    val netProfit: Double
+)
+
+fun computeOrderTotals(lines: List<CartLine>, gstInclusive: Boolean, gstRatePercent: Double): OrderTotals {
+    val gross = lines.sumOf { it.lineTotal }
+    val rate = if (gstInclusive) gstRatePercent else 0.0
+    val netRev = if (rate > 0.0) gross / (1.0 + rate / 100.0) else gross
+    val cogs = lines.sumOf { it.lineCogs }
+    return OrderTotals(
+        totalQty = lines.sumOf { it.qty },
+        gross = gross,
+        gstAmount = gross - netRev,
+        netRevenue = netRev,
+        totalCogs = cogs,
+        netProfit = netRev - cogs
+    )
+}
+
 class SmashingRepository(
     private val dao: AppDao,
     private val settingsStore: SettingsDataStore,
@@ -47,59 +68,18 @@ class SmashingRepository(
     val isTestingMode: Boolean = false
 ) {
     val menuItems: Flow<List<MenuItemEntity>> = dao.observeMenuItems()
-    val inventory: Flow<List<InventoryItemEntity>> = dao.observeInventory()
     val employees: Flow<List<EmployeeEntity>> = dao.observeEmployees()
     val salesOrders: Flow<List<SalesOrderEntity>> = dao.observeSalesOrders()
     val expenses: Flow<List<ExpenseEntryEntity>> = dao.observeExpenses()
-    val monthlyHistory: Flow<List<MonthlyHistoryEntity>> = dao.observeMonthlyHistory()
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() {
         if (dao.countMenuItems() == 0) {
             dao.upsertMenuItems(SmashingSeedData.menuItems)
-            dao.upsertInventoryItems(SmashingSeedData.inventoryItems)
-            dao.upsertRecipes(SmashingSeedData.recipeLines)
-            dao.upsertMonthlyHistory(SmashingSeedData.monthlyHistory)
-            dao.insertExpenses(SmashingSeedData.seededExpenses)
         }
         if (dao.countEmployees() == 0) {
             dao.upsertEmployees(SmashingSeedData.employees)
         }
-    }
-
-    private suspend fun computeDeductionsFromLines(lines: List<CartLine>): Map<String, Double> {
-        val deductions = mutableMapOf<String, Double>()
-        for (line in lines) {
-            val recipes = dao.getRecipesForMenuItem(line.menuItem.id)
-            for (r in recipes) {
-                deductions[r.inventoryItemId] = (deductions[r.inventoryItemId] ?: 0.0) + (r.qtyPerUnit * line.qty)
-            }
-            if (line.extraCheese) {
-                deductions["INV_LIQ_CHEESE"] = (deductions["INV_LIQ_CHEESE"] ?: 0.0) + (0.025 * line.qty)
-            }
-        }
-        return deductions
-    }
-
-    suspend fun computeDeductionsFromItemsJson(itemsJson: String): Map<String, Double> {
-        val deductions = mutableMapOf<String, Double>()
-        runCatching {
-            val arr = JSONArray(itemsJson)
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val menuId = o.optString("id", "")
-                val qty = o.optInt("qty", 1)
-                val extraCheese = o.optBoolean("extraCheese", false)
-                val recipes = dao.getRecipesForMenuItem(menuId)
-                for (r in recipes) {
-                    deductions[r.inventoryItemId] = (deductions[r.inventoryItemId] ?: 0.0) + (r.qtyPerUnit * qty)
-                }
-                if (extraCheese) {
-                    deductions["INV_LIQ_CHEESE"] = (deductions["INV_LIQ_CHEESE"] ?: 0.0) + (0.025 * qty)
-                }
-            }
-        }
-        return deductions
     }
 
     fun parseCartLinesFromOrder(order: SalesOrderEntity, menuItems: List<MenuItemEntity>): List<CartLine> {
@@ -158,16 +138,9 @@ class SmashingRepository(
         val dateIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
         val monthKey = SimpleDateFormat("yyyy-MM", Locale.US).format(Date(now))
         val prefix = if (isTestingMode) "TEST" else "SB"
-        val orderId = "$prefix-${SimpleDateFormat("MMdd-HHmmss", Locale.US).format(Date(now))}-${UUID.randomUUID().toString().take(3).uppercase()}"
+        val orderId = "$prefix-${SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date(now))}-${UUID.randomUUID().toString().take(3).uppercase()}"
 
-        val gross = cartLines.sumOf { it.lineTotal }
-        val gstRate = if (cfg.gstInclusive) cfg.gstRatePercent else 0.0
-        val netRev = if (gstRate > 0.0) gross / (1.0 + gstRate / 100.0) else gross
-        val gstAmt = gross - netRev
-        val cogs = cartLines.sumOf { it.lineCogs }
-        val netProfit = netRev - cogs
-        val totalQty = cartLines.sumOf { it.qty }
-        val deductions = computeDeductionsFromLines(cartLines)
+        val totals = computeOrderTotals(cartLines, cfg.gstInclusive, cfg.gstRatePercent)
 
         val order = SalesOrderEntity(
             orderId = orderId,
@@ -176,12 +149,12 @@ class SmashingRepository(
             monthKey = monthKey,
             itemsJson = serializeCartLines(cartLines),
             summaryText = cartLines.joinToString(", ") { "${it.qty}× ${it.menuItem.name}" },
-            totalQty = totalQty,
-            grossAmount = gross,
-            gstAmount = gstAmt,
-            netRevenue = netRev,
-            totalCogs = cogs,
-            netProfit = netProfit,
+            totalQty = totals.totalQty,
+            grossAmount = totals.gross,
+            gstAmount = totals.gstAmount,
+            netRevenue = totals.netRevenue,
+            totalCogs = totals.totalCogs,
+            netProfit = totals.netProfit,
             paymentMode = paymentMode,
             customerName = customerName.trim(),
             note = note.trim(),
@@ -189,13 +162,13 @@ class SmashingRepository(
             syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
         )
 
-        dao.recordSaleAndDeductInventory(order, deductions)
+        dao.insertSalesOrder(order)
 
         if (isTestingMode) return order to false
 
         var synced = false
         if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.pushSale(cfg.appsScriptUrl, order, deductions)
+            val res = sheetsClient.pushSale(cfg.appsScriptUrl, order)
             if (res.isSuccess) {
                 dao.updateSalesSyncStatus(orderId, "SYNCED")
                 settingsStore.saveSyncResult(System.currentTimeMillis(), "Synced order $orderId")
@@ -219,7 +192,7 @@ class SmashingRepository(
         val cfg = settingsStore.settingsFlow.first()
         var synced = false
         if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.updateOrderStatus(cfg.appsScriptUrl, order.orderId, nextStatus)
+            val res = sheetsClient.updateOrderStatus(cfg.appsScriptUrl, order.orderId, order.monthKey, nextStatus)
             if (res.isSuccess) {
                 dao.updateSalesSyncStatus(order.orderId, "SYNCED")
                 settingsStore.saveSyncResult(System.currentTimeMillis(), "Order ${order.orderId} marked $nextStatus")
@@ -238,25 +211,18 @@ class SmashingRepository(
         orderStatus: String
     ): Boolean {
         val cfg = settingsStore.settingsFlow.first()
-        val oldDeductions = computeDeductionsFromItemsJson(original.itemsJson)
-        val newDeductions = computeDeductionsFromLines(newLines)
 
-        val gross = newLines.sumOf { it.lineTotal }
-        val gstRate = if (cfg.gstInclusive) cfg.gstRatePercent else 0.0
-        val netRev = if (gstRate > 0.0) gross / (1.0 + gstRate / 100.0) else gross
-        val gstAmt = gross - netRev
-        val cogs = newLines.sumOf { it.lineCogs }
-        val netProfit = netRev - cogs
+        val totals = computeOrderTotals(newLines, cfg.gstInclusive, cfg.gstRatePercent)
 
         val updated = original.copy(
             itemsJson = serializeCartLines(newLines),
             summaryText = newLines.joinToString(", ") { "${it.qty}× ${it.menuItem.name}" },
-            totalQty = newLines.sumOf { it.qty },
-            grossAmount = gross,
-            gstAmount = gstAmt,
-            netRevenue = netRev,
-            totalCogs = cogs,
-            netProfit = netProfit,
+            totalQty = totals.totalQty,
+            grossAmount = totals.gross,
+            gstAmount = totals.gstAmount,
+            netRevenue = totals.netRevenue,
+            totalCogs = totals.totalCogs,
+            netProfit = totals.netProfit,
             paymentMode = paymentMode,
             customerName = customerName.trim(),
             note = note.trim(),
@@ -264,12 +230,12 @@ class SmashingRepository(
             syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
         )
 
-        dao.updateOrderAndAdjustInventory(updated, oldDeductions, newDeductions)
+        dao.insertSalesOrder(updated)
 
         if (isTestingMode) return false
 
         if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, updated, oldDeductions, newDeductions)
+            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, updated)
             if (res.isSuccess) {
                 dao.updateSalesSyncStatus(updated.orderId, "SYNCED")
                 settingsStore.saveSyncResult(System.currentTimeMillis(), "Updated order ${updated.orderId}")
@@ -280,63 +246,15 @@ class SmashingRepository(
     }
 
     suspend fun deleteCancelledOrder(order: SalesOrderEntity): Boolean {
-        val restoreDeductions = computeDeductionsFromItemsJson(order.itemsJson)
-        dao.deleteOrderAndRestoreInventory(order.orderId, restoreDeductions)
+        dao.deleteSalesOrder(order.orderId)
 
         if (isTestingMode) return false
 
         val cfg = settingsStore.settingsFlow.first()
         if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.deleteOrder(cfg.appsScriptUrl, order.orderId, restoreDeductions)
+            val res = sheetsClient.deleteOrder(cfg.appsScriptUrl, order.orderId, order.monthKey)
             if (res.isSuccess) {
                 settingsStore.saveSyncResult(System.currentTimeMillis(), "Deleted cancelled order ${order.orderId}")
-                return true
-            }
-        }
-        return false
-    }
-
-    suspend fun recordRestock(
-        inventoryItem: InventoryItemEntity,
-        qtyAdded: Double,
-        totalCost: Double,
-        paidBy: String,
-        supplierNote: String
-    ): Boolean {
-        val cfg = settingsStore.settingsFlow.first()
-        val now = System.currentTimeMillis()
-        val dateIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
-        val monthKey = SimpleDateFormat("yyyy-MM", Locale.US).format(Date(now))
-        val prefix = if (isTestingMode) "TRST" else "RST"
-        val expenseId = "$prefix-${SimpleDateFormat("MMdd-HHmmss", Locale.US).format(Date(now))}"
-
-        val desc = "Restock ${qtyAdded} ${inventoryItem.unit} ${inventoryItem.name}" +
-            if (supplierNote.isNotBlank()) " (${supplierNote.trim()})" else ""
-
-        val expense = ExpenseEntryEntity(
-            expenseId = expenseId,
-            timestampMs = now,
-            dateIso = dateIso,
-            monthKey = monthKey,
-            category = "Restock",
-            description = desc,
-            paidBy = paidBy,
-            amount = totalCost,
-            linkedInventoryId = inventoryItem.id,
-            restockQty = qtyAdded,
-            isHistoricalSeed = false,
-            syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
-        )
-
-        dao.recordRestockAndExpense(inventoryItem.id, qtyAdded, totalCost, expense)
-
-        if (isTestingMode) return false
-
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, expense, isRestock = true)
-            if (res.isSuccess) {
-                dao.updateExpenseSyncStatus(expenseId, "SYNCED")
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Restock synced to Sheets")
                 return true
             }
         }
@@ -355,7 +273,7 @@ class SmashingRepository(
         val dateIso = dateIsoOverride ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
         val monthKey = dateIso.take(7)
         val prefix = if (isTestingMode) "TEXP" else "EXP"
-        val expenseId = "$prefix-${SimpleDateFormat("MMdd-HHmmss", Locale.US).format(Date(now))}-${UUID.randomUUID().toString().take(2).uppercase()}"
+        val expenseId = "$prefix-${SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date(now))}-${UUID.randomUUID().toString().take(3).uppercase()}"
 
         val entry = ExpenseEntryEntity(
             expenseId = expenseId,
@@ -366,7 +284,6 @@ class SmashingRepository(
             description = description.trim(),
             paidBy = paidBy,
             amount = amount,
-            isHistoricalSeed = false,
             syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
         )
         dao.insertExpense(entry)
@@ -374,7 +291,7 @@ class SmashingRepository(
         if (isTestingMode) return false
 
         if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, entry, isRestock = false)
+            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, entry)
             if (res.isSuccess) {
                 dao.updateExpenseSyncStatus(expenseId, "SYNCED")
                 settingsStore.saveSyncResult(System.currentTimeMillis(), "Expense synced to Sheets")
@@ -384,12 +301,16 @@ class SmashingRepository(
         return false
     }
 
-    suspend fun saveInventoryItem(item: InventoryItemEntity): Boolean {
-        dao.upsertInventoryItem(item)
+    suspend fun deleteExpense(expense: ExpenseEntryEntity): Boolean {
+        dao.deleteExpense(expense.expenseId)
         if (isTestingMode) return false
         val cfg = settingsStore.settingsFlow.first()
         if (cfg.appsScriptUrl.isNotBlank()) {
-            return sheetsClient.pushInventoryItem(cfg.appsScriptUrl, item).isSuccess
+            val res = sheetsClient.deleteExpense(cfg.appsScriptUrl, expense.expenseId, expense.monthKey)
+            if (res.isSuccess) {
+                settingsStore.saveSyncResult(System.currentTimeMillis(), "Deleted expense ${expense.expenseId}")
+                return true
+            }
         }
         return false
     }
@@ -404,26 +325,24 @@ class SmashingRepository(
         return false
     }
 
-    suspend fun saveEmployee(employee: EmployeeEntity) {
+    suspend fun saveEmployee(employee: EmployeeEntity): Boolean {
         dao.upsertEmployee(employee)
+        if (isTestingMode) return false
+        val cfg = settingsStore.settingsFlow.first()
+        if (cfg.appsScriptUrl.isNotBlank()) {
+            return sheetsClient.pushEmployee(cfg.appsScriptUrl, employee).isSuccess
+        }
+        return false
     }
 
-    suspend fun deleteEmployee(id: String) {
+    suspend fun deleteEmployee(id: String): Boolean {
         dao.deleteEmployee(id)
-    }
-
-    suspend fun testConnection(url: String): SheetPingResult {
-        if (isTestingMode) {
-            return SheetPingResult(false, "Testing Mode is isolated — Google Sheets sync is blocked.")
+        if (isTestingMode) return false
+        val cfg = settingsStore.settingsFlow.first()
+        if (cfg.appsScriptUrl.isNotBlank()) {
+            return sheetsClient.deleteEmployee(cfg.appsScriptUrl, id).isSuccess
         }
-        settingsStore.saveAppsScriptUrl(url)
-        val result = sheetsClient.ping(url)
-        if (result.ok) {
-            settingsStore.saveSyncResult(System.currentTimeMillis(), result.message)
-        } else {
-            settingsStore.saveSyncResult(0L, result.message)
-        }
-        return result
+        return false
     }
 
     suspend fun syncAllWithSheets(): Result<String> {
@@ -439,7 +358,7 @@ class SmashingRepository(
 
         val pendingOrders = dao.getPendingSalesOrders()
         for (o in pendingOrders) {
-            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, o, emptyMap(), emptyMap())
+            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, o)
             if (res.isSuccess) {
                 dao.updateSalesSyncStatus(o.orderId, "SYNCED")
                 pushedOrders++
@@ -448,8 +367,7 @@ class SmashingRepository(
 
         val pendingExpenses = dao.getPendingExpenses()
         for (e in pendingExpenses) {
-            val isRestock = !e.linkedInventoryId.isNullOrBlank() && (e.restockQty ?: 0.0) > 0.0
-            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, e, isRestock)
+            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, e)
             if (res.isSuccess) {
                 dao.updateExpenseSyncStatus(e.expenseId, "SYNCED")
                 pushedExpenses++
@@ -458,24 +376,23 @@ class SmashingRepository(
 
         return sheetsClient.fetchSnapshot(cfg.appsScriptUrl).fold(
             onSuccess = { snap ->
-                if (snap.inventory.isNotEmpty()) {
-                    val existingImages = dao.getAllInventory().associate { it.id to it.imageUri }
-                    dao.upsertInventoryItems(
-                        snap.inventory.map { item ->
+                if (snap.menuItems.isNotEmpty()) {
+                    val existingImages = dao.getAllMenuItems().associate { it.id to it.imageUri }
+                    dao.upsertMenuItems(
+                        snap.menuItems.map { item ->
                             item.copy(imageUri = existingImages[item.id].orEmpty())
                         }
                     )
                 }
-                if (snap.menuUpdates.isNotEmpty()) {
-                    val current = dao.getAllMenuItems().associateBy { it.id }
-                    for ((id, pair) in snap.menuUpdates) {
-                        val existing = current[id]
-                        if (existing != null && pair.first > 0.0) {
-                            dao.upsertMenuItem(existing.copy(sellingPrice = pair.first, cogs = if (pair.second > 0.0) pair.second else existing.cogs))
+                if (snap.employees.isNotEmpty()) {
+                    val existingImages = dao.getAllEmployees().associate { it.id to it.imageUri }
+                    dao.upsertEmployees(
+                        snap.employees.map { emp ->
+                            emp.copy(imageUri = existingImages[emp.id].orEmpty())
                         }
-                    }
+                    )
                 }
-                val msg = "Synced! Updated $pushedOrders orders, $pushedExpenses expenses • Pulled ${snap.inventory.size} stock items"
+                val msg = "Synced! Pushed $pushedOrders orders, $pushedExpenses expenses • Menu ${snap.menuItems.size}, Staff ${snap.employees.size}"
                 settingsStore.saveSyncResult(System.currentTimeMillis(), msg)
                 Result.success(msg)
             },
@@ -488,7 +405,14 @@ class SmashingRepository(
 
     suspend fun saveGstSettings(inclusive: Boolean, rate: Double) = settingsStore.saveGstSettings(inclusive, rate)
     suspend fun saveLabourBudget(amount: Double) = settingsStore.saveLabourBudget(amount)
-    suspend fun saveDefaultPaidBy(name: String) = settingsStore.saveDefaultPaidBy(name)
+    suspend fun savePrinterSettings(
+        name: String,
+        mac: String,
+        paperWidthChars: Int,
+        autoCut: Boolean,
+        autoPrintBill: Boolean,
+        autoPrintKot: Boolean
+    ) = settingsStore.savePrinterSettings(name, mac, paperWidthChars, autoCut, autoPrintBill, autoPrintKot)
     suspend fun saveGitHubConfig(repo: String, token: String, channel: UpdateChannel) =
         settingsStore.saveGitHubConfig(repo, token, channel)
     suspend fun saveUpdateChannel(channel: UpdateChannel) =

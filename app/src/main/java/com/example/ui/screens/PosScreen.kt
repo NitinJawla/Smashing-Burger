@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingBag
@@ -95,16 +97,6 @@ fun PosScreen(
     var showCartSheet by remember { mutableStateOf(false) }
     var showOrdersQueue by remember { mutableStateOf(false) }
 
-    val filteredItems = remember(state.menuItems, selectedCategory, searchQuery) {
-        state.menuItems.filter { item ->
-            val matchesCat = selectedCategory == "All" || item.category == selectedCategory
-            val matchesSearch = searchQuery.isBlank() ||
-                item.name.contains(searchQuery, ignoreCase = true) ||
-                item.description.contains(searchQuery, ignoreCase = true)
-            matchesCat && matchesSearch
-        }
-    }
-
     Box(modifier = modifier.fillMaxSize()) {
         Column(modifier = Modifier.fillMaxSize()) {
             Spacer(modifier = Modifier.height(8.dp))
@@ -163,76 +155,23 @@ fun PosScreen(
             if (showOrdersQueue) {
                 OrdersQueueView(state = state, viewModel = viewModel, modifier = Modifier.weight(1f))
             } else {
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text("Search burgers, frankies, mojitos…") },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                trailingIcon = {
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { searchQuery = "" }) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
-                        }
-                    }
-                },
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .testTag("pos_search_input")
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(categories) { cat ->
-                    val active = cat == selectedCategory
-                    FilterChip(
-                        selected = active,
-                        onClick = { selectedCategory = cat },
-                        label = {
-                            Text(
-                                text = cat,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = SmashingAmber,
-                            selectedLabelColor = SmashingAmberInk
-                        ),
-                        modifier = Modifier.testTag("pos_cat_${cat.lowercase()}")
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            LazyColumn(
-                contentPadding = PaddingValues(
-                    start = 16.dp,
-                    end = 16.dp,
-                    top = 6.dp,
-                    bottom = if (state.cartTotalQty > 0) 108.dp else 20.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(filteredItems, key = { it.id }) { item ->
-                    val qtyInCart = state.cart.filter { it.menuItem.id == item.id }.sumOf { it.qty }
-                    MenuPosCard(
-                        item = item,
-                        qty = qtyInCart,
-                        gstInclusive = state.settings.gstInclusive,
-                        gstRate = state.settings.gstRatePercent,
-                        onAdd = { viewModel.addToCart(item) },
-                        onRemove = { viewModel.decrementCartItem(item.id) }
-                    )
-                }
-            }
+                MenuItemPickerSection(
+                    menuItems = state.menuItems,
+                    categories = categories,
+                    selectedCategory = selectedCategory,
+                    onCategorySelected = { selectedCategory = it },
+                    searchQuery = searchQuery,
+                    onSearchQueryChange = { searchQuery = it },
+                    gstInclusive = state.settings.gstInclusive,
+                    gstRate = state.settings.gstRatePercent,
+                    qtyForItem = { id -> state.cart.filter { it.menuItem.id == id }.sumOf { it.qty } },
+                    onAdd = { viewModel.addToCart(it) },
+                    onRemove = { viewModel.decrementCartItem(it.id) },
+                    searchTestTag = "pos_search_input",
+                    catTagPrefix = "pos_cat_",
+                    bottomPadding = if (state.cartTotalQty > 0) 108.dp else 20.dp,
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -318,6 +257,118 @@ fun PosScreen(
                 viewModel = viewModel,
                 onClose = { showCartSheet = false }
             )
+        }
+    }
+}
+
+@Composable
+internal fun MenuItemPickerSection(
+    menuItems: List<MenuItemEntity>,
+    categories: List<String>,
+    selectedCategory: String,
+    onCategorySelected: (String) -> Unit,
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    gstInclusive: Boolean,
+    gstRate: Double,
+    qtyForItem: (String) -> Int,
+    onAdd: (MenuItemEntity) -> Unit,
+    onRemove: (MenuItemEntity) -> Unit,
+    searchTestTag: String,
+    catTagPrefix: String,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    bottomPadding: androidx.compose.ui.unit.Dp = 16.dp,
+    modifier: Modifier = Modifier
+) {
+    val filtered = remember(menuItems, selectedCategory, searchQuery) {
+        menuItems.filter { item ->
+            val matchesCat = selectedCategory == "All" || item.category == selectedCategory
+            val matchesSearch = searchQuery.isBlank() ||
+                item.name.contains(searchQuery, ignoreCase = true) ||
+                item.description.contains(searchQuery, ignoreCase = true)
+            matchesCat && matchesSearch
+        }
+    }
+    Column(modifier = modifier) {
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = onSearchQueryChange,
+            placeholder = { Text("Search burgers, frankies, mojitos…") },
+            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = horizontalPadding)
+                .testTag(searchTestTag)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = horizontalPadding),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(categories) { cat ->
+                FilterChip(
+                    selected = cat == selectedCategory,
+                    onClick = { onCategorySelected(cat) },
+                    label = {
+                        Text(
+                            text = cat,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SmashingAmber,
+                        selectedLabelColor = SmashingAmberInk
+                    ),
+                    modifier = Modifier.testTag("$catTagPrefix${cat.lowercase()}")
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(4.dp))
+        LazyColumn(
+            contentPadding = PaddingValues(
+                start = horizontalPadding,
+                end = horizontalPadding,
+                top = 6.dp,
+                bottom = bottomPadding
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(filtered, key = { it.id }) { item ->
+                MenuPosCard(
+                    item = item,
+                    qty = qtyForItem(item.id),
+                    gstInclusive = gstInclusive,
+                    gstRate = gstRate,
+                    onAdd = { onAdd(item) },
+                    onRemove = { onRemove(item) }
+                )
+            }
+            if (filtered.isEmpty()) {
+                item {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 36.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "No menu items match \"$searchQuery\"",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -484,6 +535,8 @@ private fun CheckoutBottomSheetContent(
     var paymentMode by remember { mutableStateOf("UPI") }
     var customerName by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    var printBill by remember(state.settings.printBillOnSubmit) { mutableStateOf(state.settings.printBillOnSubmit) }
+    var printKot by remember(state.settings.printKotOnSubmit) { mutableStateOf(state.settings.printKotOnSubmit) }
 
     Column(
         modifier = Modifier
@@ -634,10 +687,40 @@ private fun CheckoutBottomSheetContent(
             Text(formatInr(state.cartNetProfit, true), style = MaterialTheme.typography.titleLarge, color = SmashingGreen)
         }
 
+        if (state.settings.hasPrinter) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = printBill,
+                    onClick = { printBill = !printBill },
+                    label = { Text("Print Bill", fontWeight = FontWeight.Bold) },
+                    leadingIcon = { Icon(Icons.Rounded.ReceiptLong, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SmashingGreenSoft,
+                        selectedLabelColor = SmashingGreen,
+                        selectedLeadingIconColor = SmashingGreen
+                    ),
+                    modifier = Modifier.testTag("checkout_print_bill_chip")
+                )
+                FilterChip(
+                    selected = printKot,
+                    onClick = { printKot = !printKot },
+                    label = { Text("Print KOT", fontWeight = FontWeight.Bold) },
+                    leadingIcon = { Icon(Icons.Rounded.Print, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SmashingAmber,
+                        selectedLabelColor = SmashingAmberInk,
+                        selectedLeadingIconColor = SmashingAmberInk
+                    ),
+                    modifier = Modifier.testTag("checkout_print_kot_chip")
+                )
+            }
+        }
+
         Spacer(modifier = Modifier.height(14.dp))
         Button(
             onClick = {
-                viewModel.submitOrder(paymentMode, customerName, note) {
+                viewModel.submitOrder(paymentMode, customerName, note, printBill, printKot) {
                     onClose()
                 }
             },
@@ -657,7 +740,7 @@ private fun CheckoutBottomSheetContent(
             } else {
                 Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Submit Order & Deduct Stock • ${formatInr(state.cartGross)}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                Text("Submit Order • ${formatInr(state.cartGross)}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
             }
         }
     }

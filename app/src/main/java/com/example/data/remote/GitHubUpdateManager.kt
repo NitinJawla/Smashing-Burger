@@ -17,8 +17,8 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 
 enum class UpdateChannel(val id: String, val label: String, val branchHint: String) {
-    LIVE("LIVE", "Live (Production)", "main"),
-    TESTING("TESTING", "Testing (Staging)", "staging / develop")
+    LIVE("LIVE", "Live (Production)", "promoted from Testing"),
+    TESTING("TESTING", "Testing (Staging)", "main / staging")
 }
 
 data class GitHubReleaseInfo(
@@ -81,7 +81,7 @@ class GitHubUpdateManager {
             val reqBuilder = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases?per_page=20")
                 .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SmashingOps-Android-Updater")
+                .header("User-Agent", "SmashingBurger-Android-Updater")
             if (githubToken.isNotBlank()) {
                 reqBuilder.header("Authorization", "Bearer ${githubToken.trim()}")
             }
@@ -158,7 +158,7 @@ class GitHubUpdateManager {
 
             val reqBuilder = Request.Builder()
                 .url(targetUrl)
-                .header("User-Agent", "SmashingOps-Android-Updater")
+                .header("User-Agent", "SmashingBurger-Android-Updater")
             if (useApiUrl) {
                 reqBuilder.header("Authorization", "Bearer ${githubToken.trim()}")
                 reqBuilder.header("Accept", "application/octet-stream")

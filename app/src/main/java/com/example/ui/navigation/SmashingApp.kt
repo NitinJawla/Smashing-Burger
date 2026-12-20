@@ -20,12 +20,10 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Analytics
-import androidx.compose.material.icons.outlined.Inventory2
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material.icons.outlined.ReceiptLong
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Analytics
-import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.PointOfSale
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Science
@@ -67,7 +65,6 @@ import com.example.ui.screens.EnvironmentSelectorScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.StockScreen
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SmashingAmber
 import com.example.ui.theme.SmashingAmberInk
@@ -87,9 +84,8 @@ enum class AppTab(
     val testTag: String
 ) {
     POS("POS", Icons.Rounded.PointOfSale, Icons.Outlined.PointOfSale, "Vivek Vihar • 100% Veg • GST 5%", "nav_pos"),
-    STOCK("Stock", Icons.Rounded.Inventory2, Icons.Outlined.Inventory2, "Raw Materials & Auto-Restock", "nav_stock"),
     EXPENSES("Spend", Icons.Rounded.ReceiptLong, Icons.Outlined.ReceiptLong, "Expenses, Salaries & Team", "nav_expenses"),
-    DASHBOARD("Stats", Icons.Rounded.Analytics, Icons.Outlined.Analytics, "Live KPIs & Best Sellers", "nav_dashboard"),
+    DASHBOARD("Stats", Icons.Rounded.Analytics, Icons.Outlined.Analytics, "Live KPIs & Yearly Growth", "nav_dashboard"),
     SETTINGS("Setup", Icons.Rounded.Settings, Icons.Outlined.Settings, "Mode, Icon, Menu & Updates", "nav_settings")
 }
 
@@ -147,11 +143,6 @@ fun SmashingApp(
                                     BadgedBox(
                                         badge = {
                                             when {
-                                                tab == AppTab.STOCK && state.lowStockItems.isNotEmpty() -> {
-                                                    Badge(containerColor = SmashingRed, contentColor = PureWhite) {
-                                                        Text("${state.lowStockItems.size}")
-                                                    }
-                                                }
                                                 tab == AppTab.POS && state.cartTotalQty > 0 -> {
                                                     Badge(containerColor = SmashingAmber, contentColor = SmashingAmberInk) {
                                                         Text("${state.cartTotalQty}", fontWeight = FontWeight.Bold)
@@ -343,16 +334,8 @@ fun SmashingApp(
                     Crossfade(targetState = currentTab, label = "tab_switch", modifier = Modifier.weight(1f)) { tab ->
                         when (tab) {
                             AppTab.POS -> PosScreen(state = state, viewModel = viewModel)
-                            AppTab.STOCK -> StockScreen(state = state, viewModel = viewModel)
                             AppTab.EXPENSES -> ExpensesScreen(state = state, viewModel = viewModel)
-                            AppTab.DASHBOARD -> DashboardScreen(
-                                state = state,
-                                viewModel = viewModel,
-                                onJumpToRestock = { invId ->
-                                    viewModel.requestRestockFor(invId)
-                                    currentTab = AppTab.STOCK
-                                }
-                            )
+                            AppTab.DASHBOARD -> DashboardScreen(state = state, viewModel = viewModel)
                             AppTab.SETTINGS -> SettingsScreen(
                                 state = state,
                                 viewModel = viewModel,

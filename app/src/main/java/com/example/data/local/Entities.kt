@@ -16,7 +16,6 @@ data class MenuItemEntity(
     val costStatus: String = "Provisional", // Confirmed | Provisional | Estimated
     val note: String = "",
     val active: Boolean = true,
-    val totalSoldSeed: Int = 0,
     val imageUri: String = ""
 ) {
     fun netRevenueExGst(gstInclusive: Boolean, gstRatePercent: Double): Double {
@@ -37,22 +36,6 @@ data class MenuItemEntity(
     }
 }
 
-@Entity(tableName = "inventory_items")
-data class InventoryItemEntity(
-    @PrimaryKey val id: String,
-    val name: String,
-    val category: String,     // Assembly | Core | Vegetable | Masala | Packaging | Beverage
-    val unit: String,         // pcs | kg | L | pack | unit
-    val currentStock: Double,
-    val reorderLevel: Double,
-    val unitCost: Double,
-    val pricingSource: String, // Confirmed | Wholesale | Metro | Working Avg
-    val imageUri: String = ""
-) {
-    val isLowStock: Boolean get() = currentStock <= reorderLevel
-    val stockValue: Double get() = currentStock * unitCost
-}
-
 @Entity(tableName = "employees")
 data class EmployeeEntity(
     @PrimaryKey val id: String,
@@ -66,20 +49,13 @@ data class EmployeeEntity(
     val imageUri: String = ""
 )
 
-@Entity(tableName = "recipe_lines", primaryKeys = ["menuItemId", "inventoryItemId"])
-data class RecipeLineEntity(
-    val menuItemId: String,
-    val inventoryItemId: String,
-    val qtyPerUnit: Double
-)
-
 @Entity(tableName = "sales_orders")
 data class SalesOrderEntity(
     @PrimaryKey val orderId: String,
     val timestampMs: Long,
     val dateIso: String,      // yyyy-MM-dd
     val monthKey: String,     // yyyy-MM
-    val itemsJson: String,    // JSON array of sold items with qty, price, cogs, add-ons
+    val itemsJson: String,    // JSON array of sold items with qty, price, cogs
     val summaryText: String,
     val totalQty: Int,
     val grossAmount: Double,  // Customer pays (incl. GST)
@@ -92,7 +68,9 @@ data class SalesOrderEntity(
     val note: String = "",
     val orderStatus: String = "PENDING", // PENDING | SERVED
     val syncStatus: String = "PENDING"   // PENDING | SYNCED | ERROR
-)
+) {
+    val yearKey: String get() = monthKey.take(4)
+}
 
 @Entity(tableName = "expense_entries")
 data class ExpenseEntryEntity(
@@ -100,23 +78,11 @@ data class ExpenseEntryEntity(
     val timestampMs: Long,
     val dateIso: String,      // yyyy-MM-dd
     val monthKey: String,     // yyyy-MM
-    val category: String,     // Kitchen | Business | Chef | Marketing | Rent | Utilities | Restock
+    val category: String,     // Kitchen | Business | Chef | Marketing | Rent | Utilities
     val description: String,
     val paidBy: String,       // Jatin | Aakash | Cart Cash
     val amount: Double,
-    val linkedInventoryId: String? = null,
-    val restockQty: Double? = null,
-    val isHistoricalSeed: Boolean = false,
     val syncStatus: String = "PENDING" // PENDING | SYNCED | ERROR
-)
-
-@Entity(tableName = "monthly_history")
-data class MonthlyHistoryEntity(
-    @PrimaryKey val monthKey: String, // e.g. "2026-09", "2026-10", "2026-11", "2026-12"
-    val label: String,
-    val totalItemsSold: Int,
-    val totalCustomers: Int,
-    val baseSales: Double,
-    val baseExpenses: Double,
-    val isCapitalPeriod: Boolean = false
-)
+) {
+    val yearKey: String get() = monthKey.take(4)
+}
