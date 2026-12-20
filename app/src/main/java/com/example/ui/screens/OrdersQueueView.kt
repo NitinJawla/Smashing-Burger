@@ -19,13 +19,16 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material.icons.rounded.Whatshot
@@ -53,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -66,8 +70,11 @@ import com.example.ui.theme.SmashingAmberInk
 import com.example.ui.theme.SmashingAmberSoft
 import com.example.ui.theme.SmashingBlue
 import com.example.ui.theme.SmashingBlueSoft
+import com.example.ui.theme.SmashingCharcoal
+import com.example.ui.theme.SmashingGoldOnDark
 import com.example.ui.theme.SmashingGreen
 import com.example.ui.theme.SmashingGreenSoft
+import com.example.ui.theme.SmashingOnCharcoal
 import com.example.ui.theme.SmashingRed
 import com.example.ui.theme.SmashingRedSoft
 import com.example.ui.viewmodel.MainUiState
@@ -203,7 +210,11 @@ fun OrdersQueueView(
             text = {
                 Text(
                     "Delete ${target.orderId} (${formatInr(target.grossAmount)})?\n\n" +
-                        "This will restore used raw materials back into Inventory and remove the order from Google Sheets.",
+                        if (state.isTestingMode) {
+                            "This restores sandbox stock only. Live database and Google Sheets are untouched."
+                        } else {
+                            "This will restore used raw materials back into Inventory and remove the order from Google Sheets."
+                        },
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -395,12 +406,222 @@ private fun EditOrderSheetContent(
     var note by remember(order.orderId) { mutableStateOf(order.note) }
     var orderStatus by remember(order.orderId) { mutableStateOf(order.orderStatus) }
     var showAddMenu by remember { mutableStateOf(false) }
+    var menuSearchQuery by remember { mutableStateOf("") }
+    var menuCategory by remember { mutableStateOf("All") }
 
+    val categories = remember(state.menuItems) {
+        listOf("All") + state.menuItems.map { it.category }.distinct()
+    }
+    val filteredMenu = remember(state.menuItems, menuCategory, menuSearchQuery) {
+        state.menuItems.filter { item ->
+            val matchesCat = menuCategory == "All" || item.category == menuCategory
+            val matchesSearch = menuSearchQuery.isBlank() ||
+                item.name.contains(menuSearchQuery, ignoreCase = true) ||
+                item.description.contains(menuSearchQuery, ignoreCase = true)
+            matchesCat && matchesSearch
+        }
+    }
+
+    val totalQty = lines.sumOf { it.qty }
     val gross = lines.sumOf { it.lineTotal }
     val gstRate = if (state.settings.gstInclusive) state.settings.gstRatePercent else 0.0
     val netRev = if (gstRate > 0.0) gross / (1.0 + gstRate / 100.0) else gross
     val cogs = lines.sumOf { it.lineCogs }
     val profit = netRev - cogs
+
+    if (showAddMenu) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 20.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showAddMenu = false },
+                        modifier = Modifier.testTag("edit_order_menu_back")
+                    ) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.ArrowBack,
+                            contentDescription = "Back to order",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Column {
+                        Text(
+                            "Add Menu Items",
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            "Order ${order.orderId}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Button(
+                    onClick = { showAddMenu = false },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SmashingAmber,
+                        contentColor = SmashingAmberInk
+                    ),
+                    modifier = Modifier.testTag("edit_order_menu_done_top")
+                ) {
+                    Text("Done ($totalQty)", fontWeight = FontWeight.Bold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            OutlinedTextField(
+                value = menuSearchQuery,
+                onValueChange = { menuSearchQuery = it },
+                placeholder = { Text("Search burgers, frankies, mojitos…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (menuSearchQuery.isNotEmpty()) {
+                        IconButton(onClick = { menuSearchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_order_menu_search")
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(categories) { cat ->
+                    FilterChip(
+                        selected = cat == menuCategory,
+                        onClick = { menuCategory = cat },
+                        label = { Text(cat, fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SmashingAmber,
+                            selectedLabelColor = SmashingAmberInk
+                        ),
+                        modifier = Modifier.testTag("edit_order_cat_${cat.lowercase()}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(400.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
+            ) {
+                items(filteredMenu, key = { it.id }) { m ->
+                    val qtyInOrder = lines.filter { it.menuItem.id == m.id }.sumOf { it.qty }
+                    MenuPosCard(
+                        item = m,
+                        qty = qtyInOrder,
+                        gstInclusive = state.settings.gstInclusive,
+                        gstRate = state.settings.gstRatePercent,
+                        onAdd = {
+                            val list = lines.toMutableList()
+                            val idx = list.indexOfFirst { it.menuItem.id == m.id && !it.extraCheese && !it.makeSpicier }
+                            if (idx >= 0) list[idx] = list[idx].copy(qty = list[idx].qty + 1)
+                            else list.add(CartLine(m, 1))
+                            lines = list
+                        },
+                        onRemove = {
+                            val list = lines.toMutableList()
+                            val idx = list.indexOfLast { it.menuItem.id == m.id }
+                            if (idx >= 0) {
+                                val line = list[idx]
+                                if (line.qty <= 1) list.removeAt(idx)
+                                else list[idx] = line.copy(qty = line.qty - 1)
+                                lines = list
+                            }
+                        }
+                    )
+                }
+                if (filteredMenu.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "No menu items match \"$menuSearchQuery\"",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = SmashingCharcoal,
+                border = BorderStroke(1.5.dp, SmashingAmber),
+                onClick = { showAddMenu = false },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("edit_order_menu_done_bar")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(SmashingAmber),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                "$totalQty",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SmashingAmberInk
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                "Updated Bill ${formatInr(gross)}",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = SmashingOnCharcoal
+                            )
+                            Text(
+                                "Profit ${formatInr(profit)} • COGS ${formatInr(cogs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SmashingGoldOnDark
+                            )
+                        }
+                    }
+                    Text(
+                        "Review →",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = SmashingGoldOnDark
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -417,29 +638,18 @@ private fun EditOrderSheetContent(
                 Text("Edit Order", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
                 Text(order.orderId, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            TextButton(onClick = { showAddMenu = !showAddMenu }) {
+            Button(
+                onClick = { showAddMenu = true },
+                shape = RoundedCornerShape(10.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SmashingAmber,
+                    contentColor = SmashingAmberInk
+                ),
+                modifier = Modifier.testTag("edit_order_open_menu_button")
+            ) {
                 Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(2.dp))
-                Text(if (showAddMenu) "Hide Menu" else "Add Item", fontWeight = FontWeight.Bold)
-            }
-        }
-
-        if (showAddMenu) {
-            Spacer(modifier = Modifier.height(6.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.menuItems, key = { it.id }) { m ->
-                    FilterChip(
-                        selected = false,
-                        onClick = {
-                            val list = lines.toMutableList()
-                            val idx = list.indexOfFirst { it.menuItem.id == m.id && !it.extraCheese && !it.makeSpicier }
-                            if (idx >= 0) list[idx] = list[idx].copy(qty = list[idx].qty + 1)
-                            else list.add(CartLine(m, 1))
-                            lines = list
-                        },
-                        label = { Text("+ ${m.name} (${formatInr(m.sellingPrice)})", style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Add Items", fontWeight = FontWeight.Bold)
             }
         }
 

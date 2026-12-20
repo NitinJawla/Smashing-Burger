@@ -323,7 +323,7 @@ fun PosScreen(
 }
 
 @Composable
-private fun MenuPosCard(
+internal fun MenuPosCard(
     item: MenuItemEntity,
     qty: Int,
     gstInclusive: Boolean,
