@@ -1,0 +1,6 @@
+{
+  "name": "Smashing Burger",
+  "description": "Mobile POS, inventory, expense tracker, and live Google Sheets analytics for Smashing Burgers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

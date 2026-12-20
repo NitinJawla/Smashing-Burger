@@ -1,0 +1,227 @@
+package com.example.data.remote
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import androidx.core.content.FileProvider
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.TimeUnit
+
+enum class UpdateChannel(val id: String, val label: String, val branchHint: String) {
+    LIVE("LIVE", "Live (Production)", "main"),
+    TESTING("TESTING", "Testing (Staging)", "staging / develop")
+}
+
+data class GitHubReleaseInfo(
+    val tagName: String,
+    val name: String,
+    val body: String,
+    val publishedAt: String,
+    val isPrerelease: Boolean,
+    val apkAssetName: String,
+    val apkDownloadUrl: String,
+    val apkApiAssetUrl: String,
+    val apkSizeBytes: Long,
+    val htmlUrl: String
+)
+
+sealed class UpdateCheckState {
+    data object Idle : UpdateCheckState()
+    data object Checking : UpdateCheckState()
+    data class UpdateAvailable(val release: GitHubReleaseInfo, val isNewerThanCurrent: Boolean) : UpdateCheckState()
+    data class UpToDate(val currentTag: String, val channel: UpdateChannel) : UpdateCheckState()
+    data class Error(val message: String) : UpdateCheckState()
+}
+
+sealed class DownloadProgressState {
+    data object Idle : DownloadProgressState()
+    data class Downloading(val progress: Float, val downloadedMb: Float, val totalMb: Float) : DownloadProgressState()
+    data class ReadyToInstall(val apkFile: File, val tagName: String) : DownloadProgressState()
+    data class Error(val message: String) : DownloadProgressState()
+}
+
+class GitHubUpdateManager {
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private fun normalizeRepo(input: String): String {
+        return input.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removeSuffix(".git")
+            .trim('/')
+    }
+
+    suspend fun checkLatestRelease(
+        repoInput: String,
+        channel: UpdateChannel,
+        githubToken: String
+    ): Result<GitHubReleaseInfo?> = withContext(Dispatchers.IO) {
+        val repo = normalizeRepo(repoInput)
+        if (!repo.matches(Regex("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Enter repo as owner/repository (e.g., nitinjawla/smashing-ops)")
+            )
+        }
+        runCatching {
+            val reqBuilder = Request.Builder()
+                .url("https://api.github.com/repos/$repo/releases?per_page=20")
+                .header("Accept", "application/vnd.github+json")
+                .header("User-Agent", "SmashingOps-Android-Updater")
+            if (githubToken.isNotBlank()) {
+                reqBuilder.header("Authorization", "Bearer ${githubToken.trim()}")
+            }
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    val hint = when (resp.code) {
+                        404 -> "Repo not found or private (add a GitHub token if private)."
+                        401, 403 -> "GitHub auth failed or rate-limited. Check your token."
+                        else -> "GitHub API HTTP ${resp.code}"
+                    }
+                    error(hint)
+                }
+                val jsonArray = JSONArray(resp.body?.string().orEmpty())
+                val matches = mutableListOf<GitHubReleaseInfo>()
+
+                for (i in 0 until jsonArray.length()) {
+                    val rel = jsonArray.getJSONObject(i)
+                    if (rel.optBoolean("draft", false)) continue
+                    val isPre = rel.optBoolean("prerelease", false)
+                    val tag = rel.optString("tag_name", "")
+                    val matchesChannel = when (channel) {
+                        UpdateChannel.TESTING -> isPre || tag.contains("testing", true) || tag.contains("beta", true)
+                        UpdateChannel.LIVE -> !isPre && !tag.contains("testing", true)
+                    }
+                    if (!matchesChannel) continue
+
+                    val assets = rel.optJSONArray("assets") ?: continue
+                    var apkName = ""
+                    var apkBrowserUrl = ""
+                    var apkApiUrl = ""
+                    var apkSize = 0L
+                    for (j in 0 until assets.length()) {
+                        val a = assets.getJSONObject(j)
+                        val name = a.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkName = name
+                            apkBrowserUrl = a.optString("browser_download_url", "")
+                            apkApiUrl = a.optString("url", "")
+                            apkSize = a.optLong("size", 0L)
+                            break
+                        }
+                    }
+                    if (apkBrowserUrl.isBlank()) continue
+
+                    matches.add(
+                        GitHubReleaseInfo(
+                            tagName = tag,
+                            name = rel.optString("name", tag).ifBlank { tag },
+                            body = rel.optString("body", "No release notes provided."),
+                            publishedAt = rel.optString("published_at", "").take(10),
+                            isPrerelease = isPre,
+                            apkAssetName = apkName,
+                            apkDownloadUrl = apkBrowserUrl,
+                            apkApiAssetUrl = apkApiUrl,
+                            apkSizeBytes = apkSize,
+                            htmlUrl = rel.optString("html_url", "")
+                        )
+                    )
+                }
+                matches.firstOrNull()
+            }
+        }
+    }
+
+    suspend fun downloadApk(
+        context: Context,
+        release: GitHubReleaseInfo,
+        githubToken: String,
+        onProgress: (Float, Float, Float) -> Unit
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val useApiUrl = githubToken.isNotBlank() && release.apkApiAssetUrl.isNotBlank()
+            val targetUrl = if (useApiUrl) release.apkApiAssetUrl else release.apkDownloadUrl
+
+            val reqBuilder = Request.Builder()
+                .url(targetUrl)
+                .header("User-Agent", "SmashingOps-Android-Updater")
+            if (useApiUrl) {
+                reqBuilder.header("Authorization", "Bearer ${githubToken.trim()}")
+                reqBuilder.header("Accept", "application/octet-stream")
+            }
+
+            val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                ?: File(context.cacheDir, "updates").apply { mkdirs() }
+            val safeName = release.apkAssetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val destFile = File(dir, safeName)
+
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!resp.isSuccessful) error("Download failed (HTTP ${resp.code})")
+                val body = resp.body ?: error("Empty APK response")
+                val totalBytes = body.contentLength().takeIf { it > 0 } ?: release.apkSizeBytes
+                var downloaded = 0L
+
+                body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        var read: Int
+                        var lastReport = 0L
+                        while (input.read(buffer).also { read = it } != -1) {
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReport > 120L || downloaded == totalBytes) {
+                                lastReport = now
+                                val frac = if (totalBytes > 0) (downloaded.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f
+                                onProgress(frac, downloaded / 1_048_576f, totalBytes / 1_048_576f)
+                            }
+                        }
+                    }
+                }
+            }
+            destFile
+        }
+    }
+
+    /**
+     * Launches Android Package Installer for the downloaded APK, or prompts user
+     * to grant "Install unknown apps" permission first on Android 8+.
+     */
+    fun launchApkInstaller(context: Context, apkFile: File): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(permIntent)
+            return false
+        }
+
+        val apkUri: Uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            apkFile
+        )
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(apkUri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(installIntent)
+        return true
+    }
+}

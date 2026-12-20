@@ -1,0 +1,677 @@
+package com.example.ui.screens
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ShoppingBag
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Whatshot
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.MenuItemEntity
+import com.example.ui.components.EntityImageThumbnail
+import com.example.ui.components.PureVegBadge
+import com.example.ui.components.StatusPill
+import com.example.ui.components.formatInr
+import com.example.ui.theme.SmashingAmber
+import com.example.ui.theme.SmashingAmberInk
+import com.example.ui.theme.SmashingCharcoal
+import com.example.ui.theme.SmashingGoldOnDark
+import com.example.ui.theme.SmashingGreen
+import com.example.ui.theme.SmashingGreenSoft
+import com.example.ui.theme.SmashingOnCharcoal
+import com.example.ui.theme.SmashingOrange
+import com.example.ui.theme.SmashingOrangeSoft
+import com.example.ui.theme.SmashingRed
+import com.example.ui.theme.SmashingRedSoft
+import com.example.ui.viewmodel.MainUiState
+import com.example.ui.viewmodel.MainViewModel
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PosScreen(
+    state: MainUiState,
+    viewModel: MainViewModel,
+    modifier: Modifier = Modifier
+) {
+    val categories = remember(state.menuItems) {
+        listOf("All") + state.menuItems.map { it.category }.distinct()
+    }
+    var selectedCategory by remember { mutableStateOf("All") }
+    var searchQuery by remember { mutableStateOf("") }
+    var showCartSheet by remember { mutableStateOf(false) }
+    var showOrdersQueue by remember { mutableStateOf(false) }
+
+    val filteredItems = remember(state.menuItems, selectedCategory, searchQuery) {
+        state.menuItems.filter { item ->
+            val matchesCat = selectedCategory == "All" || item.category == selectedCategory
+            val matchesSearch = searchQuery.isBlank() ||
+                item.name.contains(searchQuery, ignoreCase = true) ||
+                item.description.contains(searchQuery, ignoreCase = true)
+            matchesCat && matchesSearch
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            // Bold segmented toggle: New Order vs Placed Orders Queue
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!showOrdersQueue) SmashingCharcoal else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showOrdersQueue = false }
+                        .testTag("pos_mode_new_order")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "New Order",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (!showOrdersQueue) SmashingGoldOnDark else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showOrdersQueue) SmashingCharcoal else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { showOrdersQueue = true }
+                        .testTag("pos_mode_orders_queue")
+                ) {
+                    Box(
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (state.pendingOrdersCount > 0) "Orders (${state.pendingOrdersCount} Pending)" else "Orders (${state.salesOrders.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (showOrdersQueue) SmashingGoldOnDark else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (showOrdersQueue) {
+                OrdersQueueView(state = state, viewModel = viewModel, modifier = Modifier.weight(1f))
+            } else {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = { Text("Search burgers, frankies, mojitos…") },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { searchQuery = "" }) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .testTag("pos_search_input")
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(categories) { cat ->
+                    val active = cat == selectedCategory
+                    FilterChip(
+                        selected = active,
+                        onClick = { selectedCategory = cat },
+                        label = {
+                            Text(
+                                text = cat,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SmashingAmber,
+                            selectedLabelColor = SmashingAmberInk
+                        ),
+                        modifier = Modifier.testTag("pos_cat_${cat.lowercase()}")
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            LazyColumn(
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = if (state.cartTotalQty > 0) 108.dp else 20.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxSize()
+            ) {
+                items(filteredItems, key = { it.id }) { item ->
+                    val qtyInCart = state.cart.filter { it.menuItem.id == item.id }.sumOf { it.qty }
+                    MenuPosCard(
+                        item = item,
+                        qty = qtyInCart,
+                        gstInclusive = state.settings.gstInclusive,
+                        gstRate = state.settings.gstRatePercent,
+                        onAdd = { viewModel.addToCart(item) },
+                        onRemove = { viewModel.decrementCartItem(item.id) }
+                    )
+                }
+            }
+            }
+        }
+
+        // High-Contrast Dark Charcoal Sticky Checkout Bar
+        AnimatedVisibility(
+            visible = !showOrdersQueue && state.cartTotalQty > 0,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = SmashingCharcoal,
+                border = BorderStroke(1.5.dp, SmashingAmber),
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showCartSheet = true }
+                    .testTag("pos_view_cart_bar")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(SmashingAmber),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${state.cartTotalQty}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = SmashingAmberInk
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            Text(
+                                text = "Bill ${formatInr(state.cartGross)}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = SmashingOnCharcoal
+                            )
+                            Text(
+                                text = "Profit ${formatInr(state.cartNetProfit)}  •  COGS ${formatInr(state.cartCogs)}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SmashingGoldOnDark
+                            )
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Checkout",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = SmashingGoldOnDark
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            Icons.Rounded.ShoppingBag,
+                            contentDescription = "Open checkout",
+                            tint = SmashingGoldOnDark,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCartSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showCartSheet = false },
+            sheetState = sheetState
+        ) {
+            CheckoutBottomSheetContent(
+                state = state,
+                viewModel = viewModel,
+                onClose = { showCartSheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuPosCard(
+    item: MenuItemEntity,
+    qty: Int,
+    gstInclusive: Boolean,
+    gstRate: Double,
+    onAdd: () -> Unit,
+    onRemove: () -> Unit
+) {
+    val profit = item.contribution(gstInclusive, gstRate)
+    val foodCostPct = item.foodCostPercent(gstInclusive, gstRate)
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(
+            width = if (qty > 0) 2.dp else 1.dp,
+            color = if (qty > 0) SmashingAmber else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("menu_card_${item.id}")
+    ) {
+        Row(
+            modifier = Modifier.padding(14.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (item.imageUri.isNotBlank()) {
+                EntityImageThumbnail(
+                    imagePath = item.imageUri,
+                    contentDescription = item.name,
+                    size = 56.dp,
+                    cornerRadius = 12.dp
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    PureVegBadge()
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (item.isBestSeller || item.isNew || item.costStatus == "Confirmed") {
+                    Spacer(modifier = Modifier.height(5.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (item.isBestSeller) {
+                            StatusPill("BEST SELLER", SmashingRedSoft, SmashingRed)
+                        }
+                        if (item.isNew) {
+                            StatusPill("NEW", SmashingOrangeSoft, SmashingOrange)
+                        }
+                        if (item.costStatus == "Confirmed") {
+                            StatusPill("CONFIRMED", SmashingGreenSoft, SmashingGreen)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                Text(
+                    text = item.description,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = formatInr(item.sellingPrice),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "COGS ${formatInr(item.cogs)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StatusPill(
+                        text = "+${formatInr(profit)} (${(100 - foodCostPct).toInt()}%)",
+                        backgroundColor = SmashingGreenSoft,
+                        contentColor = SmashingGreen
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(10.dp))
+
+            if (qty == 0) {
+                Button(
+                    onClick = onAdd,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = SmashingAmber,
+                        contentColor = SmashingAmberInk
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.testTag("add_item_${item.id}")
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Add ${item.name}", modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(2.dp))
+                    Text("ADD", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                }
+            } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(SmashingCharcoal)
+                ) {
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.testTag("dec_item_${item.id}")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Remove,
+                            contentDescription = "Remove one ${item.name}",
+                            tint = SmashingGoldOnDark,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    Text(
+                        text = "$qty",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SmashingOnCharcoal
+                    )
+                    IconButton(
+                        onClick = onAdd,
+                        modifier = Modifier.testTag("inc_item_${item.id}")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Add,
+                            contentDescription = "Add one more ${item.name}",
+                            tint = SmashingGoldOnDark,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CheckoutBottomSheetContent(
+    state: MainUiState,
+    viewModel: MainViewModel,
+    onClose: () -> Unit
+) {
+    val paymentModes = listOf("UPI", "Cash", "Card", "Swiggy/Zomato")
+    var paymentMode by remember { mutableStateOf("UPI") }
+    var customerName by remember { mutableStateOf("") }
+    var note by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Order Summary", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+            TextButton(onClick = {
+                viewModel.clearCart()
+                onClose()
+            }) {
+                Text("Clear Cart", color = SmashingRed, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Spacer(modifier = Modifier.height(6.dp))
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height((state.cart.size * 92).coerceIn(88, 250).dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(state.cart, key = { "${it.menuItem.id}_${it.extraCheese}_${it.makeSpicier}" }) { line ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Column(modifier = Modifier.padding(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${line.qty}× ${line.menuItem.name}",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "${formatInr(line.unitPrice)} ea • COGS ${formatInr(line.lineCogs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(onClick = { viewModel.updateCartLineQty(line, -1) }) {
+                                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease quantity", modifier = Modifier.size(18.dp))
+                                }
+                                Text(formatInr(line.lineTotal), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
+                                IconButton(onClick = { viewModel.updateCartLineQty(line, 1) }) {
+                                    Icon(Icons.Rounded.Add, contentDescription = "Increase quantity", modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = line.extraCheese,
+                                onClick = { viewModel.toggleLineAddon(line, cheese = !line.extraCheese) },
+                                label = { Text("+Cheese ₹20", style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = if (line.extraCheese) {
+                                    { Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SmashingAmber,
+                                    selectedLabelColor = SmashingAmberInk,
+                                    selectedLeadingIconColor = SmashingAmberInk
+                                )
+                            )
+                            FilterChip(
+                                selected = line.makeSpicier,
+                                onClick = { viewModel.toggleLineAddon(line, spicy = !line.makeSpicier) },
+                                label = { Text("Spicier ₹20", style = MaterialTheme.typography.labelSmall) },
+                                leadingIcon = if (line.makeSpicier) {
+                                    { Icon(Icons.Rounded.Whatshot, contentDescription = null, modifier = Modifier.size(14.dp)) }
+                                } else null,
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = SmashingAmber,
+                                    selectedLabelColor = SmashingAmberInk,
+                                    selectedLeadingIconColor = SmashingAmberInk
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+        Text("Payment Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(modifier = Modifier.height(4.dp))
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(paymentModes) { mode ->
+                FilterChip(
+                    selected = paymentMode == mode,
+                    onClick = { paymentMode = mode },
+                    label = { Text(mode, fontWeight = FontWeight.SemiBold) },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = SmashingAmber,
+                        selectedLabelColor = SmashingAmberInk
+                    )
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = customerName,
+                onValueChange = { customerName = it },
+                label = { Text("Customer (opt)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = note,
+                onValueChange = { note = it },
+                label = { Text("Note (no onion…)") },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+        HorizontalDivider()
+        Spacer(modifier = Modifier.height(8.dp))
+
+        UnitEconRow("Gross Bill (Customer Pays)", formatInr(state.cartGross, true))
+        if (state.settings.gstInclusive) {
+            UnitEconRow("GST Included (${state.settings.gstRatePercent.toInt()}%)", "-${formatInr(state.cartGst, true)}")
+        }
+        UnitEconRow("Direct Making Cost (COGS)", "-${formatInr(state.cartCogs, true)}")
+        Spacer(modifier = Modifier.height(4.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text("Contribution / Net Profit", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = SmashingGreen)
+            Text(formatInr(state.cartNetProfit, true), style = MaterialTheme.typography.titleLarge, color = SmashingGreen)
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+        Button(
+            onClick = {
+                viewModel.submitOrder(paymentMode, customerName, note) {
+                    onClose()
+                }
+            },
+            enabled = !state.isSubmitting && state.cart.isNotEmpty(),
+            shape = RoundedCornerShape(14.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = SmashingAmber,
+                contentColor = SmashingAmberInk
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .testTag("submit_order_button")
+        ) {
+            if (state.isSubmitting) {
+                CircularProgressIndicator(modifier = Modifier.size(20.dp), color = SmashingAmberInk, strokeWidth = 2.dp)
+            } else {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Submit Order & Deduct Stock • ${formatInr(state.cartGross)}", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnitEconRow(label: String, value: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+    }
+}
