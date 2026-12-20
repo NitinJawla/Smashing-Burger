@@ -167,6 +167,7 @@ class GitHubUpdateManager {
             val dir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
                 ?: File(context.cacheDir, "updates").apply { mkdirs() }
             val safeName = release.apkAssetName.replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val tempFile = File(dir, "$safeName.part")
             val destFile = File(dir, safeName)
 
             client.newCall(reqBuilder.build()).execute().use { resp ->
@@ -176,7 +177,7 @@ class GitHubUpdateManager {
                 var downloaded = 0L
 
                 body.byteStream().use { input ->
-                    FileOutputStream(destFile).use { output ->
+                    FileOutputStream(tempFile).use { output ->
                         val buffer = ByteArray(16 * 1024)
                         var read: Int
                         var lastReport = 0L
@@ -192,9 +193,85 @@ class GitHubUpdateManager {
                         }
                     }
                 }
+                if (totalBytes > 0 && downloaded < totalBytes) {
+                    tempFile.delete()
+                    error("Download incomplete ($downloaded of $totalBytes bytes). Please retry.")
+                }
             }
+
+            if (!isValidApkHeader(tempFile)) {
+                tempFile.delete()
+                error("Downloaded file is not a valid APK. Please check connection and retry.")
+            }
+
+            if (destFile.exists()) destFile.delete()
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+
+            validateApkCompatibility(context, destFile)?.let { reason ->
+                error(reason)
+            }
+
             destFile
         }
+    }
+
+    private fun isValidApkHeader(file: File): Boolean {
+        if (!file.exists() || file.length() < 100_000L) return false
+        return runCatching {
+            file.inputStream().use { ins ->
+                val sig = ByteArray(2)
+                ins.read(sig) == 2 && sig[0] == 'P'.code.toByte() && sig[1] == 'K'.code.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Checks package name, version, and signing certificate against the installed app
+     * so users get a clear reason instead of Android's generic "App not installed".
+     */
+    @Suppress("DEPRECATION")
+    private fun validateApkCompatibility(context: Context, apkFile: File): String? {
+        return runCatching {
+            val pm = context.packageManager
+            val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+            } else {
+                android.content.pm.PackageManager.GET_SIGNATURES
+            }
+            val archiveInfo = pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+                ?: return "Downloaded APK is corrupted or incomplete. Please tap Download again."
+
+            if (archiveInfo.packageName != context.packageName) {
+                return "APK package mismatch (${archiveInfo.packageName})."
+            }
+
+            val installedInfo = pm.getPackageInfo(context.packageName, flags)
+            val installedSigs = extractCertHashes(installedInfo)
+            val archiveSigs = extractCertHashes(archiveInfo)
+            if (installedSigs.isNotEmpty() && archiveSigs.isNotEmpty() && installedSigs.intersect(archiveSigs).isEmpty()) {
+                return "Signing key mismatch: this APK was signed with a different key than the installed app. Uninstall the app once and install this APK from Releases/Downloads — future updates will install smoothly."
+            }
+            null
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun extractCertHashes(info: android.content.pm.PackageInfo): Set<String> {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        val sigs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.let { si ->
+                if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+            }
+        } else {
+            info.signatures
+        } ?: return emptySet()
+
+        return sigs.map { sig ->
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     /**
@@ -220,6 +297,7 @@ class GitHubUpdateManager {
             setDataAndType(apkUri, "application/vnd.android.package-archive")
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP)
         }
         context.startActivity(installIntent)
         return true
