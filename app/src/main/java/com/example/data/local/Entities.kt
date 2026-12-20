@@ -86,3 +86,15 @@ data class ExpenseEntryEntity(
 ) {
     val yearKey: String get() = monthKey.take(4)
 }
+
+@Entity(tableName = "pending_sync_ops")
+data class PendingSyncOpEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val opType: String,     // ORDER_UPSERT | ORDER_STATUS | ORDER_DELETE | EXPENSE_UPSERT | EXPENSE_DELETE | MENU_UPSERT | EMP_UPSERT | EMP_DELETE
+    val entityId: String,
+    val monthKey: String = "",
+    val payload: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val attempts: Int = 0,
+    val lastError: String = ""
+)

@@ -311,9 +311,9 @@ private fun OrderTicketCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Profit ${formatInr(order.netProfit)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = SmashingGreen
+                        text = "${order.totalQty} item${if (order.totalQty == 1) "" else "s"}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -454,8 +454,7 @@ private fun EditOrderSheetContent(
     val totals = computeOrderTotals(lines, state.settings.gstInclusive, state.settings.gstRatePercent)
     val totalQty = totals.totalQty
     val gross = totals.gross
-    val cogs = totals.totalCogs
-    val profit = totals.netProfit
+    val gstAmount = totals.gstAmount
 
     if (showAddMenu) {
         Column(
@@ -581,7 +580,7 @@ private fun EditOrderSheetContent(
                                 color = SmashingOnCharcoal
                             )
                             Text(
-                                "Profit ${formatInr(profit)} • COGS ${formatInr(cogs)}",
+                                "$totalQty item${if (totalQty == 1) "" else "s"} • Tap to review",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = SmashingGoldOnDark
                             )
@@ -738,9 +737,19 @@ private fun EditOrderSheetContent(
         Spacer(modifier = Modifier.height(10.dp))
         HorizontalDivider()
         Spacer(modifier = Modifier.height(8.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("Updated Total: ${formatInr(gross)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
-            Text("Profit: ${formatInr(profit)} (COGS ${formatInr(cogs)})", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = SmashingGreen)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("Gross Bill: ${formatInr(gross, true)}", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+            if (state.settings.gstInclusive && state.settings.gstRatePercent > 0.0) {
+                Text(
+                    "GST (${state.settings.gstRatePercent.toInt()}%): ${formatInr(gstAmount, true)}",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
         Spacer(modifier = Modifier.height(12.dp))

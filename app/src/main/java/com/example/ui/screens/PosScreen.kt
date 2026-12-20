@@ -221,7 +221,11 @@ fun PosScreen(
                                 color = SmashingOnCharcoal
                             )
                             Text(
-                                text = "Profit ${formatInr(state.cartNetProfit)}  •  COGS ${formatInr(state.cartCogs)}",
+                                text = if (state.settings.gstInclusive && state.settings.gstRatePercent > 0.0) {
+                                    "${state.cartTotalQty} item${if (state.cartTotalQty == 1) "" else "s"}  •  Incl. ${state.settings.gstRatePercent.toInt()}% GST"
+                                } else {
+                                    "${state.cartTotalQty} item${if (state.cartTotalQty == 1) "" else "s"}  •  Tap to checkout"
+                                },
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = SmashingGoldOnDark
                             )
@@ -382,9 +386,6 @@ internal fun MenuPosCard(
     onAdd: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val profit = item.contribution(gstInclusive, gstRate)
-    val foodCostPct = item.foodCostPercent(gstInclusive, gstRate)
-
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -423,7 +424,7 @@ internal fun MenuPosCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (item.isBestSeller || item.isNew || item.costStatus == "Confirmed") {
+                if (item.isBestSeller || item.isNew) {
                     Spacer(modifier = Modifier.height(5.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (item.isBestSeller) {
@@ -431,9 +432,6 @@ internal fun MenuPosCard(
                         }
                         if (item.isNew) {
                             StatusPill("NEW", SmashingOrangeSoft, SmashingOrange)
-                        }
-                        if (item.costStatus == "Confirmed") {
-                            StatusPill("CONFIRMED", SmashingGreenSoft, SmashingGreen)
                         }
                     }
                 }
@@ -455,16 +453,13 @@ internal fun MenuPosCard(
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Text(
-                        text = "COGS ${formatInr(item.cogs)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    StatusPill(
-                        text = "+${formatInr(profit)} (${(100 - foodCostPct).toInt()}%)",
-                        backgroundColor = SmashingGreenSoft,
-                        contentColor = SmashingGreen
-                    )
+                    if (gstInclusive && gstRate > 0.0) {
+                        Text(
+                            text = "Incl. ${gstRate.toInt()}% GST",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
 
@@ -584,7 +579,7 @@ private fun CheckoutBottomSheetContent(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${formatInr(line.unitPrice)} ea • COGS ${formatInr(line.lineCogs)}",
+                                    text = "${formatInr(line.unitPrice)} ea",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -673,18 +668,17 @@ private fun CheckoutBottomSheetContent(
         HorizontalDivider()
         Spacer(modifier = Modifier.height(8.dp))
 
-        UnitEconRow("Gross Bill (Customer Pays)", formatInr(state.cartGross, true))
-        if (state.settings.gstInclusive) {
-            UnitEconRow("GST Included (${state.settings.gstRatePercent.toInt()}%)", "-${formatInr(state.cartGst, true)}")
+        if (state.settings.gstInclusive && state.settings.gstRatePercent > 0.0) {
+            UnitEconRow("GST Included (${state.settings.gstRatePercent.toInt()}%)", formatInr(state.cartGst, true))
         }
-        UnitEconRow("Direct Making Cost (COGS)", "-${formatInr(state.cartCogs, true)}")
         Spacer(modifier = Modifier.height(4.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Contribution / Net Profit", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = SmashingGreen)
-            Text(formatInr(state.cartNetProfit, true), style = MaterialTheme.typography.titleLarge, color = SmashingGreen)
+            Text("Gross Bill", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+            Text(formatInr(state.cartGross, true), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
         }
 
         if (state.settings.hasPrinter) {

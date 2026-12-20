@@ -1,9 +1,16 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettings
 import com.example.data.local.EmployeeEntity
@@ -71,6 +78,7 @@ data class MainUiState(
     val isSyncing: Boolean = false,
     val isSubmitting: Boolean = false,
     val isPrinting: Boolean = false,
+    val pendingSyncOpsCount: Int = 0,
     val timeframe: DashboardTimeframe = DashboardTimeframe.THIS_MONTH,
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
     val downloadState: DownloadProgressState = DownloadProgressState.Idle
@@ -91,8 +99,9 @@ data class MainUiState(
     val pendingOrdersCount: Int get() = salesOrders.count { it.orderStatus != "SERVED" }
     val pendingSyncCount: Int
         get() = if (isTestingMode) 0 else {
-            salesOrders.count { it.syncStatus != "SYNCED" } +
+            val rowPending = salesOrders.count { it.syncStatus != "SYNCED" } +
                 expenses.count { it.syncStatus != "SYNCED" }
+            maxOf(pendingSyncOpsCount, rowPending)
         }
 
     val availableUpdateRelease: GitHubReleaseInfo?
@@ -171,6 +180,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
 
+    private var backgroundSyncJob: Job? = null
+    private var syncRetryAttempt: Int = 0
+    private val connectivityManager =
+        appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+    private var networkCallbackRegistered = false
+    private val networkCallback = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            if (_activeMode.value == AppMode.LIVE) {
+                syncRetryAttempt = 0
+                scheduleBackgroundSync(immediate = true)
+            }
+        }
+    }
+
     val uiState: StateFlow<MainUiState> = _activeMode.flatMapLatest { mode ->
         val repo = if (mode == AppMode.TESTING) testingRepository else liveRepository
         combine(
@@ -178,14 +201,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repo.menuItems,
                 repo.employees,
                 repo.salesOrders,
-                repo.expenses
-            ) { menu, emp, sales, exp ->
+                repo.expenses,
+                repo.pendingSyncOpsCount
+            ) { menu, emp, sales, exp, pendingOps ->
                 MainUiState(
                     appMode = mode,
                     menuItems = menu,
                     employees = emp,
                     salesOrders = sales,
-                    expenses = exp
+                    expenses = exp,
+                    pendingSyncOpsCount = pendingOps
                 )
             },
             combine(
@@ -226,6 +251,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             liveRepository.ensureSeeded()
             testingRepository.ensureSeeded()
+            registerNetworkWatcher()
+        }
+    }
+
+    override fun onCleared() {
+        if (networkCallbackRegistered) {
+            runCatching { connectivityManager?.unregisterNetworkCallback(networkCallback) }
+            networkCallbackRegistered = false
+        }
+        backgroundSyncJob?.cancel()
+        super.onCleared()
+    }
+
+    private fun registerNetworkWatcher() {
+        val cm = connectivityManager ?: return
+        if (networkCallbackRegistered) return
+        runCatching {
+            val req = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build()
+            cm.registerNetworkCallback(req, networkCallback)
+            networkCallbackRegistered = true
+        }
+    }
+
+    private fun isNetworkAvailable(): Boolean {
+        val cm = connectivityManager ?: return true
+        val active = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(active) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun scheduleBackgroundSync(immediate: Boolean = true) {
+        if (_activeMode.value == AppMode.TESTING) return
+        if (immediate && _isSyncing.value) {
+            // Active flush will check remainingCount and loop again automatically.
+            return
+        }
+        val delayMs = if (immediate) {
+            syncRetryAttempt = 0
+            0L
+        } else {
+            val backoffSteps = longArrayOf(5_000L, 15_000L, 30_000L, 60_000L)
+            backoffSteps[syncRetryAttempt.coerceAtMost(backoffSteps.lastIndex)]
+        }
+        backgroundSyncJob?.cancel()
+        backgroundSyncJob = viewModelScope.launch {
+            if (delayMs > 0L) delay(delayMs)
+            if (_activeMode.value == AppMode.TESTING) return@launch
+            if (!isNetworkAvailable()) return@launch
+            _isSyncing.value = true
+            val result = try {
+                liveRepository.flushPendingSyncQueue()
+            } finally {
+                _isSyncing.value = false
+            }
+            if (result.remainingCount > 0 && result.lastError != null) {
+                syncRetryAttempt = (syncRetryAttempt + 1).coerceAtMost(4)
+                scheduleBackgroundSync(immediate = false)
+            } else if (result.remainingCount > 0) {
+                // Newly added ops arrived while flushing; run another quick pass.
+                syncRetryAttempt = 0
+                scheduleBackgroundSync(immediate = true)
+            } else {
+                syncRetryAttempt = 0
+            }
         }
     }
 
@@ -236,7 +327,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             activeRepo.ensureSeeded()
             if (mode == AppMode.TESTING) {
+                backgroundSyncJob?.cancel()
                 _toasts.tryEmit("Testing Sandbox active — Google Sheets & Live DB are fully protected.")
+            } else {
+                scheduleBackgroundSync(immediate = true)
             }
         }
     }
@@ -316,42 +410,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val lines = _cart.value
         if (lines.isEmpty() || _isSubmitting.value) return
+        val repo = activeRepo
+        val cfg = uiState.value.settings
         viewModelScope.launch {
             _isSubmitting.value = true
-            try {
-                val repo = activeRepo
-                val (order, synced) = repo.submitOrder(lines, paymentMode, customerName, note)
+            val savedOrder = try {
+                val order = repo.submitOrder(lines, paymentMode, customerName, note)
                 _cart.value = emptyList()
-                val syncNote = when {
-                    repo.isTestingMode -> "Testing Sandbox only (no Sheet sync)"
-                    synced -> "Synced to Google Sheets"
-                    else -> "Saved locally — pending sync"
-                }
-                _toasts.tryEmit("Order ₹${order.grossAmount.toInt()} logged (Profit ₹${order.netProfit.toInt()}) • $syncNote")
+                val noteTail = if (repo.isTestingMode) "Testing Sandbox" else "Syncing in background"
+                _toasts.tryEmit("Order ₹${order.grossAmount.toInt()} saved • $noteTail")
                 onComplete()
-                if (uiState.value.settings.hasPrinter && (printKot || printBill)) {
-                    val cfg = uiState.value.settings
-                    _isPrinting.value = true
-                    try {
-                        if (printKot) {
-                            EscPosPrinterManager.printKot(appContext, cfg.printerMac, order, cfg.paperWidthChars, cfg.autoCutEnabled)
-                                .onFailure { _toasts.tryEmit("KOT print failed: ${it.message}") }
-                        }
-                        if (printBill) {
-                            EscPosPrinterManager.printCustomerBill(
-                                appContext, cfg.printerMac, order,
-                                cfg.gstInclusive, cfg.gstRatePercent,
-                                cfg.paperWidthChars, cfg.autoCutEnabled
-                            ).onFailure { _toasts.tryEmit("Bill print failed: ${it.message}") }
-                        }
-                    } finally {
-                        _isPrinting.value = false
-                    }
-                }
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+                order
             } catch (e: Exception) {
                 _toasts.tryEmit("Could not submit order: ${e.message}")
+                null
             } finally {
                 _isSubmitting.value = false
+            }
+
+            if (savedOrder != null && cfg.hasPrinter && (printKot || printBill)) {
+                _isPrinting.value = true
+                try {
+                    if (printKot) {
+                        EscPosPrinterManager.printKot(appContext, cfg.printerMac, savedOrder, cfg.paperWidthChars, cfg.autoCutEnabled)
+                            .onFailure { _toasts.tryEmit("KOT print failed: ${it.message}") }
+                    }
+                    if (printBill) {
+                        EscPosPrinterManager.printCustomerBill(
+                            appContext, cfg.printerMac, savedOrder,
+                            cfg.gstInclusive, cfg.gstRatePercent,
+                            cfg.paperWidthChars, cfg.autoCutEnabled
+                        ).onFailure { _toasts.tryEmit("Bill print failed: ${it.message}") }
+                    }
+                } finally {
+                    _isPrinting.value = false
+                }
             }
         }
     }
@@ -361,15 +455,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleOrderStatus(order: SalesOrderEntity) {
+        val repo = activeRepo
         viewModelScope.launch {
-            val repo = activeRepo
-            val (next, synced) = repo.toggleOrderStatus(order)
-            val tail = when {
-                repo.isTestingMode -> " (Testing Sandbox)"
-                synced -> " & synced to Sheets"
-                else -> " (saved locally)"
-            }
+            val next = repo.toggleOrderStatus(order)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
             _toasts.tryEmit("Order ${order.orderId} marked $next$tail")
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 
@@ -383,19 +474,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onComplete: () -> Unit
     ) {
         if (newLines.isEmpty() || _isSubmitting.value) return
+        val repo = activeRepo
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val repo = activeRepo
-                val synced = repo.updateExistingOrder(original, newLines, paymentMode, customerName, note, orderStatus)
+                repo.updateExistingOrder(original, newLines, paymentMode, customerName, note, orderStatus)
                 _toasts.tryEmit(
-                    when {
-                        repo.isTestingMode -> "Updated in Testing Sandbox only"
-                        synced -> "Order updated & synced to Sheets"
-                        else -> "Order updated locally — pending sync"
-                    }
+                    if (repo.isTestingMode) "Updated in Testing Sandbox only"
+                    else "Order updated • Syncing in background"
                 )
                 onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } catch (e: Exception) {
                 _toasts.tryEmit("Update failed: ${e.message}")
             } finally {
@@ -405,19 +494,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteCancelledOrder(order: SalesOrderEntity, onComplete: () -> Unit) {
+        val repo = activeRepo
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val repo = activeRepo
-                val synced = repo.deleteCancelledOrder(order)
+                repo.deleteCancelledOrder(order)
                 _toasts.tryEmit(
-                    when {
-                        repo.isTestingMode -> "Deleted in Testing Sandbox only"
-                        synced -> "Cancelled ${order.orderId} & removed from Sheets"
-                        else -> "Deleted ${order.orderId} locally"
-                    }
+                    if (repo.isTestingMode) "Deleted in Testing Sandbox only"
+                    else "Cancelled ${order.orderId} • Syncing in background"
                 )
                 onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } catch (e: Exception) {
                 _toasts.tryEmit("Delete failed: ${e.message}")
             } finally {
@@ -431,18 +518,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _toasts.tryEmit("Enter description and valid amount")
             return
         }
+        val repo = activeRepo
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val repo = activeRepo
-                val synced = repo.addExpense(category, description, paidBy, amount)
-                val msg = when {
-                    repo.isTestingMode -> "Expense saved in Testing Sandbox only"
-                    synced -> "Expense synced to Google Sheets"
-                    else -> "Expense saved locally"
-                }
-                _toasts.tryEmit(msg)
+                repo.addExpense(category, description, paidBy, amount)
+                _toasts.tryEmit(
+                    if (repo.isTestingMode) "Expense saved in Testing Sandbox only"
+                    else "Expense saved • Syncing in background"
+                )
                 onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } catch (e: Exception) {
                 _toasts.tryEmit("Failed to log expense: ${e.message}")
             } finally {
@@ -452,31 +538,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteExpense(expense: ExpenseEntryEntity) {
+        val repo = activeRepo
         viewModelScope.launch {
-            val repo = activeRepo
-            val synced = repo.deleteExpense(expense)
-            val msg = when {
-                repo.isTestingMode -> "Removed expense from Testing Sandbox"
-                synced -> "Removed expense & synced to Sheets"
-                else -> "Removed expense locally"
-            }
-            _toasts.tryEmit(msg)
+            repo.deleteExpense(expense)
+            _toasts.tryEmit(
+                if (repo.isTestingMode) "Removed expense from Testing Sandbox"
+                else "Removed expense • Syncing in background"
+            )
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 
     fun updateMenuItem(item: MenuItemEntity, onComplete: () -> Unit) {
+        val repo = activeRepo
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val repo = activeRepo
-                val synced = repo.updateMenuItem(item)
-                val msg = when {
-                    repo.isTestingMode -> "Updated ${item.name} in Testing Sandbox"
-                    synced -> "Updated ${item.name} on Sheets"
-                    else -> "Updated ${item.name} locally"
-                }
-                _toasts.tryEmit(msg)
+                repo.updateMenuItem(item)
+                _toasts.tryEmit(
+                    if (repo.isTestingMode) "Updated ${item.name} in Testing Sandbox"
+                    else "Updated ${item.name} • Syncing in background"
+                )
                 onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } finally {
                 _isSubmitting.value = false
             }
@@ -484,18 +568,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveEmployee(employee: EmployeeEntity, onComplete: () -> Unit) {
+        val repo = activeRepo
         viewModelScope.launch {
             _isSubmitting.value = true
             try {
-                val repo = activeRepo
-                val synced = repo.saveEmployee(employee)
-                val tail = when {
-                    repo.isTestingMode -> " (Testing Sandbox)"
-                    synced -> " & synced to Sheets"
-                    else -> " (saved locally)"
-                }
+                repo.saveEmployee(employee)
+                val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
                 _toasts.tryEmit("Saved ${employee.name}$tail")
                 onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } finally {
                 _isSubmitting.value = false
             }
@@ -503,16 +584,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteEmployee(employee: EmployeeEntity, onComplete: () -> Unit) {
+        val repo = activeRepo
         viewModelScope.launch {
-            val repo = activeRepo
-            val synced = repo.deleteEmployee(employee.id)
-            val tail = when {
-                repo.isTestingMode -> " (Testing Sandbox)"
-                synced -> " & removed from Sheets"
-                else -> ""
-            }
+            repo.deleteEmployee(employee.id)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
             _toasts.tryEmit("Removed ${employee.name}$tail")
             onComplete()
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 

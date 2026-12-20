@@ -5,6 +5,7 @@ import com.example.data.local.AppSettings
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntryEntity
 import com.example.data.local.MenuItemEntity
+import com.example.data.local.PendingSyncOpEntity
 import com.example.data.local.SalesOrderEntity
 import com.example.data.local.SettingsDataStore
 import com.example.data.local.SmashingSeedData
@@ -12,12 +13,20 @@ import com.example.data.remote.GoogleSheetsClient
 import com.example.data.remote.UpdateChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+
+data class SyncFlushResult(
+    val syncedCount: Int,
+    val remainingCount: Int,
+    val lastError: String? = null
+)
 
 data class CartLine(
     val menuItem: MenuItemEntity,
@@ -67,10 +76,13 @@ class SmashingRepository(
     private val sheetsClient: GoogleSheetsClient,
     val isTestingMode: Boolean = false
 ) {
+    private val syncMutex = Mutex()
+
     val menuItems: Flow<List<MenuItemEntity>> = dao.observeMenuItems()
     val employees: Flow<List<EmployeeEntity>> = dao.observeEmployees()
     val salesOrders: Flow<List<SalesOrderEntity>> = dao.observeSalesOrders()
     val expenses: Flow<List<ExpenseEntryEntity>> = dao.observeExpenses()
+    val pendingSyncOpsCount: Flow<Int> = dao.observePendingSyncOpsCount()
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() {
@@ -127,12 +139,33 @@ class SmashingRepository(
         return itemsArray.toString()
     }
 
+    private suspend fun queueOp(
+        opType: String,
+        entityId: String,
+        monthKey: String = "",
+        payload: String = "",
+        replaceTypes: List<String> = listOf(opType)
+    ) {
+        if (isTestingMode) return
+        if (replaceTypes.isNotEmpty()) {
+            dao.deleteSyncOpsByEntityAndTypes(entityId, replaceTypes)
+        }
+        dao.enqueueSyncOp(
+            PendingSyncOpEntity(
+                opType = opType,
+                entityId = entityId,
+                monthKey = monthKey,
+                payload = payload
+            )
+        )
+    }
+
     suspend fun submitOrder(
         cartLines: List<CartLine>,
         paymentMode: String,
         customerName: String,
         note: String
-    ): Pair<SalesOrderEntity, Boolean> {
+    ): SalesOrderEntity {
         val cfg = settingsStore.settingsFlow.first()
         val now = System.currentTimeMillis()
         val dateIso = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
@@ -163,43 +196,36 @@ class SmashingRepository(
         )
 
         dao.insertSalesOrder(order)
-
-        if (isTestingMode) return order to false
-
-        var synced = false
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.pushSale(cfg.appsScriptUrl, order)
-            if (res.isSuccess) {
-                dao.updateSalesSyncStatus(orderId, "SYNCED")
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Synced order $orderId")
-                synced = true
-            } else {
-                settingsStore.saveSyncResult(cfg.lastSyncEpochMs, "Saved locally — pending sync")
-            }
-        }
-        return order to synced
+        queueOp(
+            opType = OP_ORDER_UPSERT,
+            entityId = orderId,
+            monthKey = monthKey,
+            replaceTypes = listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS, OP_ORDER_DELETE)
+        )
+        return order
     }
 
-    suspend fun toggleOrderStatus(order: SalesOrderEntity): Pair<String, Boolean> {
+    suspend fun toggleOrderStatus(order: SalesOrderEntity): String {
         val nextStatus = if (order.orderStatus == "SERVED") "PENDING" else "SERVED"
         dao.updateOrderStatus(order.orderId, nextStatus)
 
         if (isTestingMode) {
             dao.updateSalesSyncStatus(order.orderId, "SANDBOX")
-            return nextStatus to false
+            return nextStatus
         }
 
-        val cfg = settingsStore.settingsFlow.first()
-        var synced = false
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.updateOrderStatus(cfg.appsScriptUrl, order.orderId, order.monthKey, nextStatus)
-            if (res.isSuccess) {
-                dao.updateSalesSyncStatus(order.orderId, "SYNCED")
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Order ${order.orderId} marked $nextStatus")
-                synced = true
-            }
+        // If the full order upsert is already queued, it will read the latest status from Room on flush.
+        val hasQueuedUpsert = dao.countPendingOpsForEntity(order.orderId, listOf(OP_ORDER_UPSERT)) > 0
+        if (!hasQueuedUpsert) {
+            queueOp(
+                opType = OP_ORDER_STATUS,
+                entityId = order.orderId,
+                monthKey = order.monthKey,
+                payload = nextStatus,
+                replaceTypes = listOf(OP_ORDER_STATUS)
+            )
         }
-        return nextStatus to synced
+        return nextStatus
     }
 
     suspend fun updateExistingOrder(
@@ -209,9 +235,8 @@ class SmashingRepository(
         customerName: String,
         note: String,
         orderStatus: String
-    ): Boolean {
+    ) {
         val cfg = settingsStore.settingsFlow.first()
-
         val totals = computeOrderTotals(newLines, cfg.gstInclusive, cfg.gstRatePercent)
 
         val updated = original.copy(
@@ -231,34 +256,22 @@ class SmashingRepository(
         )
 
         dao.insertSalesOrder(updated)
-
-        if (isTestingMode) return false
-
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, updated)
-            if (res.isSuccess) {
-                dao.updateSalesSyncStatus(updated.orderId, "SYNCED")
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Updated order ${updated.orderId}")
-                return true
-            }
-        }
-        return false
+        queueOp(
+            opType = OP_ORDER_UPSERT,
+            entityId = updated.orderId,
+            monthKey = updated.monthKey,
+            replaceTypes = listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS, OP_ORDER_DELETE)
+        )
     }
 
-    suspend fun deleteCancelledOrder(order: SalesOrderEntity): Boolean {
+    suspend fun deleteCancelledOrder(order: SalesOrderEntity) {
         dao.deleteSalesOrder(order.orderId)
-
-        if (isTestingMode) return false
-
-        val cfg = settingsStore.settingsFlow.first()
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.deleteOrder(cfg.appsScriptUrl, order.orderId, order.monthKey)
-            if (res.isSuccess) {
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Deleted cancelled order ${order.orderId}")
-                return true
-            }
-        }
-        return false
+        queueOp(
+            opType = OP_ORDER_DELETE,
+            entityId = order.orderId,
+            monthKey = order.monthKey,
+            replaceTypes = listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS, OP_ORDER_DELETE)
+        )
     }
 
     suspend fun addExpense(
@@ -267,8 +280,7 @@ class SmashingRepository(
         paidBy: String,
         amount: Double,
         dateIsoOverride: String? = null
-    ): Boolean {
-        val cfg = settingsStore.settingsFlow.first()
+    ) {
         val now = System.currentTimeMillis()
         val dateIso = dateIsoOverride ?: SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(now))
         val monthKey = dateIso.take(7)
@@ -287,62 +299,132 @@ class SmashingRepository(
             syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
         )
         dao.insertExpense(entry)
-
-        if (isTestingMode) return false
-
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, entry)
-            if (res.isSuccess) {
-                dao.updateExpenseSyncStatus(expenseId, "SYNCED")
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Expense synced to Sheets")
-                return true
-            }
-        }
-        return false
+        queueOp(
+            opType = OP_EXPENSE_UPSERT,
+            entityId = expenseId,
+            monthKey = monthKey,
+            replaceTypes = listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)
+        )
     }
 
-    suspend fun deleteExpense(expense: ExpenseEntryEntity): Boolean {
+    suspend fun deleteExpense(expense: ExpenseEntryEntity) {
         dao.deleteExpense(expense.expenseId)
-        if (isTestingMode) return false
-        val cfg = settingsStore.settingsFlow.first()
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            val res = sheetsClient.deleteExpense(cfg.appsScriptUrl, expense.expenseId, expense.monthKey)
-            if (res.isSuccess) {
-                settingsStore.saveSyncResult(System.currentTimeMillis(), "Deleted expense ${expense.expenseId}")
-                return true
-            }
-        }
-        return false
+        queueOp(
+            opType = OP_EXPENSE_DELETE,
+            entityId = expense.expenseId,
+            monthKey = expense.monthKey,
+            replaceTypes = listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)
+        )
     }
 
-    suspend fun updateMenuItem(item: MenuItemEntity): Boolean {
+    suspend fun updateMenuItem(item: MenuItemEntity) {
         dao.upsertMenuItem(item)
-        if (isTestingMode) return false
-        val cfg = settingsStore.settingsFlow.first()
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            return sheetsClient.pushMenuItem(cfg.appsScriptUrl, item).isSuccess
-        }
-        return false
+        queueOp(opType = OP_MENU_UPSERT, entityId = item.id)
     }
 
-    suspend fun saveEmployee(employee: EmployeeEntity): Boolean {
+    suspend fun saveEmployee(employee: EmployeeEntity) {
         dao.upsertEmployee(employee)
-        if (isTestingMode) return false
-        val cfg = settingsStore.settingsFlow.first()
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            return sheetsClient.pushEmployee(cfg.appsScriptUrl, employee).isSuccess
-        }
-        return false
+        queueOp(
+            opType = OP_EMP_UPSERT,
+            entityId = employee.id,
+            replaceTypes = listOf(OP_EMP_UPSERT, OP_EMP_DELETE)
+        )
     }
 
-    suspend fun deleteEmployee(id: String): Boolean {
+    suspend fun deleteEmployee(id: String) {
         dao.deleteEmployee(id)
-        if (isTestingMode) return false
+        queueOp(
+            opType = OP_EMP_DELETE,
+            entityId = id,
+            replaceTypes = listOf(OP_EMP_UPSERT, OP_EMP_DELETE)
+        )
+    }
+
+    suspend fun flushPendingSyncQueue(): SyncFlushResult {
+        if (isTestingMode) return SyncFlushResult(0, 0)
         val cfg = settingsStore.settingsFlow.first()
-        if (cfg.appsScriptUrl.isNotBlank()) {
-            return sheetsClient.deleteEmployee(cfg.appsScriptUrl, id).isSuccess
+        if (cfg.appsScriptUrl.isBlank()) {
+            val remaining = dao.getPendingSyncOps().size
+            return SyncFlushResult(0, remaining, "Database URL not configured")
         }
-        return false
+
+        return syncMutex.withLock {
+            // Backfill any legacy PENDING sales/expenses that don't have a queued op yet.
+            for (o in dao.getPendingSalesOrders()) {
+                val hasOp = dao.countPendingOpsForEntity(o.orderId, listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS, OP_ORDER_DELETE)) > 0
+                if (!hasOp) {
+                    dao.enqueueSyncOp(PendingSyncOpEntity(opType = OP_ORDER_UPSERT, entityId = o.orderId, monthKey = o.monthKey))
+                }
+            }
+            for (e in dao.getPendingExpenses()) {
+                val hasOp = dao.countPendingOpsForEntity(e.expenseId, listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)) > 0
+                if (!hasOp) {
+                    dao.enqueueSyncOp(PendingSyncOpEntity(opType = OP_EXPENSE_UPSERT, entityId = e.expenseId, monthKey = e.monthKey))
+                }
+            }
+
+            val ops = dao.getPendingSyncOps()
+            if (ops.isEmpty()) return@withLock SyncFlushResult(0, 0)
+
+            var synced = 0
+            var lastError: String? = null
+
+            for (op in ops) {
+                val res = executeSyncOp(cfg.appsScriptUrl, op)
+                if (res.isSuccess) {
+                    dao.deleteSyncOp(op.id)
+                    when (op.opType) {
+                        OP_ORDER_UPSERT, OP_ORDER_STATUS -> dao.updateSalesSyncStatus(op.entityId, "SYNCED")
+                        OP_EXPENSE_UPSERT -> dao.updateExpenseSyncStatus(op.entityId, "SYNCED")
+                    }
+                    synced++
+                } else {
+                    val errMsg = res.exceptionOrNull()?.localizedMessage ?: "Network error"
+                    dao.updateSyncOpFailure(op.id, op.attempts + 1, errMsg)
+                    lastError = errMsg
+                    // Stop early so slow/offline networks don't spin through every queued item.
+                    break
+                }
+            }
+
+            val remaining = dao.getPendingSyncOps().size
+            if (synced > 0) {
+                val msg = if (remaining == 0) "Background sync complete ($synced updates)" else "Synced $synced • $remaining queued"
+                settingsStore.saveSyncResult(System.currentTimeMillis(), msg)
+            } else if (lastError != null) {
+                settingsStore.saveSyncResult(cfg.lastSyncEpochMs, "Pending sync ($remaining) — retrying automatically")
+            }
+            SyncFlushResult(syncedCount = synced, remainingCount = remaining, lastError = lastError)
+        }
+    }
+
+    private suspend fun executeSyncOp(webAppUrl: String, op: PendingSyncOpEntity): Result<Unit> {
+        return when (op.opType) {
+            OP_ORDER_UPSERT -> {
+                val order = dao.getOrderById(op.entityId) ?: return Result.success(Unit)
+                sheetsClient.updateOrder(webAppUrl, order)
+            }
+            OP_ORDER_STATUS -> {
+                val status = op.payload.ifBlank { dao.getOrderById(op.entityId)?.orderStatus ?: "SERVED" }
+                sheetsClient.updateOrderStatus(webAppUrl, op.entityId, op.monthKey, status)
+            }
+            OP_ORDER_DELETE -> sheetsClient.deleteOrder(webAppUrl, op.entityId, op.monthKey)
+            OP_EXPENSE_UPSERT -> {
+                val expense = dao.getExpenseById(op.entityId) ?: return Result.success(Unit)
+                sheetsClient.pushExpense(webAppUrl, expense)
+            }
+            OP_EXPENSE_DELETE -> sheetsClient.deleteExpense(webAppUrl, op.entityId, op.monthKey)
+            OP_MENU_UPSERT -> {
+                val item = dao.getMenuItemById(op.entityId) ?: return Result.success(Unit)
+                sheetsClient.pushMenuItem(webAppUrl, item)
+            }
+            OP_EMP_UPSERT -> {
+                val emp = dao.getEmployeeById(op.entityId) ?: return Result.success(Unit)
+                sheetsClient.pushEmployee(webAppUrl, emp)
+            }
+            OP_EMP_DELETE -> sheetsClient.deleteEmployee(webAppUrl, op.entityId)
+            else -> Result.success(Unit)
+        }
     }
 
     suspend fun syncAllWithSheets(): Result<String> {
@@ -353,25 +435,10 @@ class SmashingRepository(
         if (cfg.appsScriptUrl.isBlank()) {
             return Result.failure(IllegalStateException("Google Sheets database URL is not configured yet."))
         }
-        var pushedOrders = 0
-        var pushedExpenses = 0
 
-        val pendingOrders = dao.getPendingSalesOrders()
-        for (o in pendingOrders) {
-            val res = sheetsClient.updateOrder(cfg.appsScriptUrl, o)
-            if (res.isSuccess) {
-                dao.updateSalesSyncStatus(o.orderId, "SYNCED")
-                pushedOrders++
-            }
-        }
-
-        val pendingExpenses = dao.getPendingExpenses()
-        for (e in pendingExpenses) {
-            val res = sheetsClient.pushExpense(cfg.appsScriptUrl, e)
-            if (res.isSuccess) {
-                dao.updateExpenseSyncStatus(e.expenseId, "SYNCED")
-                pushedExpenses++
-            }
+        val flush = flushPendingSyncQueue()
+        if (flush.lastError != null && flush.remainingCount > 0) {
+            return Result.failure(IllegalStateException("Saved locally (${flush.remainingCount} queued): ${flush.lastError}"))
         }
 
         return sheetsClient.fetchSnapshot(cfg.appsScriptUrl).fold(
@@ -392,7 +459,7 @@ class SmashingRepository(
                         }
                     )
                 }
-                val msg = "Synced! Pushed $pushedOrders orders, $pushedExpenses expenses • Menu ${snap.menuItems.size}, Staff ${snap.employees.size}"
+                val msg = "Synced! Pushed ${flush.syncedCount} updates • Menu ${snap.menuItems.size}, Staff ${snap.employees.size}"
                 settingsStore.saveSyncResult(System.currentTimeMillis(), msg)
                 Result.success(msg)
             },
@@ -401,6 +468,17 @@ class SmashingRepository(
                 Result.failure(err)
             }
         )
+    }
+
+    companion object {
+        const val OP_ORDER_UPSERT = "ORDER_UPSERT"
+        const val OP_ORDER_STATUS = "ORDER_STATUS"
+        const val OP_ORDER_DELETE = "ORDER_DELETE"
+        const val OP_EXPENSE_UPSERT = "EXPENSE_UPSERT"
+        const val OP_EXPENSE_DELETE = "EXPENSE_DELETE"
+        const val OP_MENU_UPSERT = "MENU_UPSERT"
+        const val OP_EMP_UPSERT = "EMP_UPSERT"
+        const val OP_EMP_DELETE = "EMP_DELETE"
     }
 
     suspend fun saveGstSettings(inclusive: Boolean, rate: Double) = settingsStore.saveGstSettings(inclusive, rate)

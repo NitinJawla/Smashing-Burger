@@ -88,6 +88,37 @@ interface AppDao {
     @Query("UPDATE expense_entries SET syncStatus = :status WHERE expenseId = :expenseId")
     suspend fun updateExpenseSyncStatus(expenseId: String, status: String)
 
+    @Query("SELECT * FROM menu_items WHERE id = :id")
+    suspend fun getMenuItemById(id: String): MenuItemEntity?
+
+    @Query("SELECT * FROM employees WHERE id = :id")
+    suspend fun getEmployeeById(id: String): EmployeeEntity?
+
+    @Query("SELECT * FROM expense_entries WHERE expenseId = :expenseId")
+    suspend fun getExpenseById(expenseId: String): ExpenseEntryEntity?
+
     @Query("DELETE FROM expense_entries WHERE expenseId = :expenseId")
     suspend fun deleteExpense(expenseId: String)
+
+    // Durable Background Sync Queue
+    @Query("SELECT COUNT(*) FROM pending_sync_ops")
+    fun observePendingSyncOpsCount(): Flow<Int>
+
+    @Query("SELECT * FROM pending_sync_ops ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getPendingSyncOps(): List<PendingSyncOpEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE entityId = :entityId AND opType IN (:types)")
+    suspend fun countPendingOpsForEntity(entityId: String, types: List<String>): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun enqueueSyncOp(op: PendingSyncOpEntity)
+
+    @Query("DELETE FROM pending_sync_ops WHERE id = :id")
+    suspend fun deleteSyncOp(id: Long)
+
+    @Query("DELETE FROM pending_sync_ops WHERE entityId = :entityId AND opType IN (:types)")
+    suspend fun deleteSyncOpsByEntityAndTypes(entityId: String, types: List<String>)
+
+    @Query("UPDATE pending_sync_ops SET attempts = :attempts, lastError = :lastError WHERE id = :id")
+    suspend fun updateSyncOpFailure(id: Long, attempts: Int, lastError: String)
 }
