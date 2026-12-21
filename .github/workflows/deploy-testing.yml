@@ -62,7 +62,7 @@ jobs:
           chmod +x gradlew || true
           APP_VERSION_CODE=$((100 + RUN_NUM))
           DEFAULT_VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -n 's/.*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
-          APP_VERSION_NAME="${APP_VERSION_INPUT:-${DEFAULT_VERSION_NAME:-1.0.1}}"
+          APP_VERSION_NAME="${APP_VERSION_INPUT:-${DEFAULT_VERSION_NAME:-1.0.0}}"
           echo "Building versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME}"
           if [ -n "${{ env.KEYSTORE_PATH }}" ]; then
             ./gradlew :app:assembleRelease -PappVersionCode="$APP_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME" --no-daemon
