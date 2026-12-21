@@ -69,8 +69,14 @@ interface AppDao {
     @Query("UPDATE sales_orders SET orderStatus = :orderStatus, syncStatus = 'PENDING' WHERE orderId = :orderId")
     suspend fun updateOrderStatus(orderId: String, orderStatus: String)
 
+    @Query("SELECT * FROM sales_orders ORDER BY timestampMs DESC")
+    suspend fun getAllSalesOrders(): List<SalesOrderEntity>
+
     @Query("DELETE FROM sales_orders WHERE orderId = :orderId")
     suspend fun deleteSalesOrder(orderId: String)
+
+    @Query("DELETE FROM sales_orders WHERE orderId IN (:ids)")
+    suspend fun deleteSalesOrdersByIds(ids: List<String>)
 
     // Expenses
     @Query("SELECT * FROM expense_entries ORDER BY timestampMs DESC")
@@ -97,8 +103,14 @@ interface AppDao {
     @Query("SELECT * FROM expense_entries WHERE expenseId = :expenseId")
     suspend fun getExpenseById(expenseId: String): ExpenseEntryEntity?
 
+    @Query("SELECT * FROM expense_entries ORDER BY timestampMs DESC")
+    suspend fun getAllExpenses(): List<ExpenseEntryEntity>
+
     @Query("DELETE FROM expense_entries WHERE expenseId = :expenseId")
     suspend fun deleteExpense(expenseId: String)
+
+    @Query("DELETE FROM expense_entries WHERE expenseId IN (:ids)")
+    suspend fun deleteExpensesByIds(ids: List<String>)
 
     // Durable Background Sync Queue
     @Query("SELECT COUNT(*) FROM pending_sync_ops")
@@ -109,6 +121,9 @@ interface AppDao {
 
     @Query("SELECT COUNT(*) FROM pending_sync_ops WHERE entityId = :entityId AND opType IN (:types)")
     suspend fun countPendingOpsForEntity(entityId: String, types: List<String>): Int
+
+    @Query("SELECT DISTINCT entityId FROM pending_sync_ops WHERE opType IN (:types)")
+    suspend fun getPendingSyncEntityIds(types: List<String>): List<String>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun enqueueSyncOp(op: PendingSyncOpEntity)

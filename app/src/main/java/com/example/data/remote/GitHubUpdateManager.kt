@@ -45,8 +45,68 @@ sealed class UpdateCheckState {
 sealed class DownloadProgressState {
     data object Idle : DownloadProgressState()
     data class Downloading(val progress: Float, val downloadedMb: Float, val totalMb: Float) : DownloadProgressState()
-    data class ReadyToInstall(val apkFile: File, val tagName: String) : DownloadProgressState()
+    data class ReadyToInstall(
+        val apkFile: File,
+        val tagName: String,
+        val isPrerelease: Boolean = false
+    ) : DownloadProgressState()
     data class Error(val message: String) : DownloadProgressState()
+}
+
+object ReleaseVersionHelper {
+    fun isTestingTag(tag: String): Boolean {
+        val lower = tag.trim().lowercase()
+        return lower.contains("testing") || lower.contains("beta") || lower.contains("alpha") || lower.contains("pre")
+    }
+
+    fun normalizeLiveTag(tag: String): String {
+        val trimmed = tag.trim()
+        if (trimmed.isBlank()) return ""
+        return if (trimmed.startsWith("v", ignoreCase = true)) {
+            "v${trimmed.substring(1)}"
+        } else {
+            "v$trimmed"
+        }
+    }
+
+    private fun parseSegments(tag: String): List<Int>? {
+        val clean = tag.trim().removePrefix("v").removePrefix("V").substringBefore("-").substringBefore("+")
+        if (clean.isBlank()) return null
+        val parts = clean.split(".")
+        if (parts.isEmpty()) return null
+        val nums = parts.map { it.toIntOrNull() ?: return null }
+        return nums
+    }
+
+    /**
+     * Compares two semantic version tags (e.g. "v1.0.2" vs "1.0.1").
+     * Returns > 0 if [a] > [b], < 0 if [a] < [b], 0 if equal, or null if non-numeric.
+     */
+    fun compareSemver(a: String, b: String): Int? {
+        val segA = parseSegments(a) ?: return null
+        val segB = parseSegments(b) ?: return null
+        val maxLen = maxOf(segA.size, segB.size)
+        for (i in 0 until maxLen) {
+            val va = segA.getOrElse(i) { 0 }
+            val vb = segB.getOrElse(i) { 0 }
+            if (va != vb) return va.compareTo(vb)
+        }
+        return 0
+    }
+
+    fun isRemoteLiveNewer(remoteTag: String, currentLiveTag: String): Boolean {
+        val cmp = compareSemver(remoteTag, currentLiveTag)
+        return if (cmp != null) cmp > 0 else normalizeLiveTag(remoteTag) != normalizeLiveTag(currentLiveTag)
+    }
+
+    fun pickHigherLiveTag(tagA: String, tagB: String): String {
+        val a = normalizeLiveTag(tagA)
+        val b = normalizeLiveTag(tagB)
+        if (a.isBlank()) return b
+        if (b.isBlank()) return a
+        val cmp = compareSemver(a, b) ?: return a
+        return if (cmp >= 0) a else b
+    }
 }
 
 class GitHubUpdateManager {

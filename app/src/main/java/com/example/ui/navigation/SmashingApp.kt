@@ -45,6 +45,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,11 +58,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.components.BrandTopHeader
 import com.example.ui.screens.DashboardScreen
-import com.example.ui.screens.EnvironmentSelectorScreen
 import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.PosScreen
 import com.example.ui.screens.SettingsScreen
@@ -99,21 +102,23 @@ fun SmashingApp(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> viewModel.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setAppForeground(false)
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
         viewModel.toasts.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
-    }
-
-    if (selectedMode == null) {
-        EnvironmentSelectorScreen(
-            selectedIconId = state.settings.selectedIconId,
-            onSelectMode = { mode ->
-                currentTab = AppTab.POS
-                viewModel.enterEnvironment(mode)
-            }
-        )
-        return
     }
 
     val isTesting = selectedMode == AppMode.TESTING
@@ -270,7 +275,7 @@ fun SmashingApp(
                                     shape = RoundedCornerShape(99.dp),
                                     color = PureWhite.copy(alpha = 0.2f),
                                     modifier = Modifier
-                                        .clickable { viewModel.openEnvironmentSelector() }
+                                        .clickable { viewModel.enterEnvironment(AppMode.LIVE) }
                                         .testTag("switch_mode_banner_button")
                                 ) {
                                     Row(
@@ -279,13 +284,13 @@ fun SmashingApp(
                                     ) {
                                         Icon(
                                             Icons.Rounded.SwapHoriz,
-                                            contentDescription = "Switch environment",
+                                            contentDescription = "Switch to Live app",
                                             tint = PureWhite,
                                             modifier = Modifier.size(14.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text(
-                                            "Switch",
+                                            "Go Live",
                                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                             color = PureWhite
                                         )

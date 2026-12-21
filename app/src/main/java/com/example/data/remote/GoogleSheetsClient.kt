@@ -21,13 +21,20 @@ data class SheetPingResult(
 
 data class SheetSnapshot(
     val menuItems: List<MenuItemEntity>,
-    val employees: List<EmployeeEntity>
+    val employees: List<EmployeeEntity>,
+    val salesOrders: List<SalesOrderEntity> = emptyList(),
+    val expenses: List<ExpenseEntryEntity> = emptyList(),
+    val hasSalesPayload: Boolean = false,
+    val hasExpensesPayload: Boolean = false,
+    val salesComplete: Boolean = false,
+    val expensesComplete: Boolean = false,
+    val serverVersion: String = ""
 )
 
 class GoogleSheetsClient {
     private val client = OkHttpClient.Builder()
         .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
@@ -83,12 +90,17 @@ class GoogleSheetsClient {
         }
     }
 
-    suspend fun fetchSnapshot(webAppUrl: String): Result<SheetSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun fetchSnapshot(
+        webAppUrl: String,
+        action: String = "pull"
+    ): Result<SheetSnapshot> = withContext(Dispatchers.IO) {
         if (!isValidAppsScriptUrl(webAppUrl)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid Apps Script URL"))
         }
         runCatching {
-            val req = Request.Builder().url(webAppUrl.trim()).get().build()
+            val cleanUrl = webAppUrl.trim()
+            val sep = if (cleanUrl.contains("?")) "&" else "?"
+            val req = Request.Builder().url("${cleanUrl}${sep}action=$action").get().build()
             client.newCall(req).execute().use { resp ->
                 val body = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) error("HTTP ${resp.code} from Google Sheets")
@@ -145,7 +157,80 @@ class GoogleSheetsClient {
                     }
                 }
 
-                SheetSnapshot(menuItems = menuList, employees = empList)
+                val hasSales = json.has("sales") && !json.isNull("sales")
+                val salesList = mutableListOf<SalesOrderEntity>()
+                val salesArray = json.optJSONArray("sales")
+                if (salesArray != null) {
+                    for (i in 0 until salesArray.length()) {
+                        val o = salesArray.getJSONObject(i)
+                        val orderId = o.optString("orderId", "").trim()
+                        if (orderId.isBlank()) continue
+                        val dateIso = o.optString("dateIso", "").trim().take(10)
+                        val monthKey = o.optString("monthKey", "").trim().ifBlank { dateIso.take(7) }
+                        val rawTs = o.optDouble("timestampMs", 0.0).toLong()
+                        val itemsJson = o.optString("itemsJson", "[]").trim().ifBlank { "[]" }
+                        salesList.add(
+                            SalesOrderEntity(
+                                orderId = orderId,
+                                timestampMs = rawTs,
+                                dateIso = dateIso,
+                                monthKey = monthKey,
+                                itemsJson = itemsJson,
+                                summaryText = o.optString("summaryText", ""),
+                                totalQty = o.optInt("totalQty", 0),
+                                grossAmount = o.optDouble("grossAmount", 0.0),
+                                gstAmount = o.optDouble("gstAmount", 0.0),
+                                netRevenue = o.optDouble("netRevenue", 0.0),
+                                totalCogs = o.optDouble("totalCogs", 0.0),
+                                netProfit = o.optDouble("netProfit", 0.0),
+                                paymentMode = o.optString("paymentMode", "UPI"),
+                                customerName = o.optString("customerName", ""),
+                                note = o.optString("note", ""),
+                                orderStatus = o.optString("orderStatus", "SERVED").trim().uppercase().ifBlank { "SERVED" },
+                                syncStatus = "SYNCED"
+                            )
+                        )
+                    }
+                }
+
+                val hasExpenses = json.has("expenses") && !json.isNull("expenses")
+                val expenseList = mutableListOf<ExpenseEntryEntity>()
+                val expenseArray = json.optJSONArray("expenses")
+                if (expenseArray != null) {
+                    for (i in 0 until expenseArray.length()) {
+                        val o = expenseArray.getJSONObject(i)
+                        val expenseId = o.optString("expenseId", "").trim()
+                        if (expenseId.isBlank()) continue
+                        val dateIso = o.optString("dateIso", "").trim().take(10)
+                        val monthKey = o.optString("monthKey", "").trim().ifBlank { dateIso.take(7) }
+                        val rawTs = o.optDouble("timestampMs", 0.0).toLong()
+                        expenseList.add(
+                            ExpenseEntryEntity(
+                                expenseId = expenseId,
+                                timestampMs = rawTs,
+                                dateIso = dateIso,
+                                monthKey = monthKey,
+                                category = o.optString("category", "Kitchen"),
+                                description = o.optString("description", ""),
+                                paidBy = o.optString("paidBy", "Aakash"),
+                                amount = o.optDouble("amount", 0.0),
+                                syncStatus = "SYNCED"
+                            )
+                        )
+                    }
+                }
+
+                SheetSnapshot(
+                    menuItems = menuList,
+                    employees = empList,
+                    salesOrders = salesList,
+                    expenses = expenseList,
+                    hasSalesPayload = hasSales,
+                    hasExpensesPayload = hasExpenses,
+                    salesComplete = json.optBoolean("salesComplete", false),
+                    expensesComplete = json.optBoolean("expensesComplete", false),
+                    serverVersion = json.optString("version", "")
+                )
             }
         }
     }

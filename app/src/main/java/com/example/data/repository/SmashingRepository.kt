@@ -28,6 +28,23 @@ data class SyncFlushResult(
     val lastError: String? = null
 )
 
+data class PullSyncResult(
+    val ordersTotal: Int = 0,
+    val ordersAdded: Int = 0,
+    val ordersUpdated: Int = 0,
+    val ordersRemoved: Int = 0,
+    val expensesTotal: Int = 0,
+    val expensesAdded: Int = 0,
+    val expensesRemoved: Int = 0,
+    val menuCount: Int = 0,
+    val employeeCount: Int = 0,
+    val salesSupported: Boolean = false,
+    val serverVersion: String = ""
+) {
+    val hasChanges: Boolean
+        get() = ordersAdded > 0 || ordersUpdated > 0 || ordersRemoved > 0 || expensesAdded > 0 || expensesRemoved > 0
+}
+
 data class CartLine(
     val menuItem: MenuItemEntity,
     val qty: Int,
@@ -427,6 +444,152 @@ class SmashingRepository(
         }
     }
 
+    suspend fun pullRemoteUpdates(updateSyncStatus: Boolean = true): Result<PullSyncResult> {
+        if (isTestingMode) return Result.success(PullSyncResult())
+        val cfg = settingsStore.settingsFlow.first()
+        if (cfg.appsScriptUrl.isBlank()) {
+            return Result.failure(IllegalStateException("Google Sheets database URL is not configured yet."))
+        }
+
+        return syncMutex.withLock {
+            sheetsClient.fetchSnapshot(cfg.appsScriptUrl, action = "pull").map { snap ->
+                val pendingOrderIds = dao.getPendingSyncEntityIds(
+                    listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS, OP_ORDER_DELETE)
+                ).toSet()
+                val pendingExpenseIds = dao.getPendingSyncEntityIds(
+                    listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)
+                ).toSet()
+                val pendingMenuIds = dao.getPendingSyncEntityIds(listOf(OP_MENU_UPSERT)).toSet()
+                val pendingEmpIds = dao.getPendingSyncEntityIds(listOf(OP_EMP_UPSERT, OP_EMP_DELETE)).toSet()
+
+                var ordersAdded = 0
+                var ordersUpdated = 0
+                var ordersRemoved = 0
+                if (snap.hasSalesPayload) {
+                    val localOrders = dao.getAllSalesOrders().associateBy { it.orderId }
+                    val localPendingIds = localOrders.values
+                        .filter { it.syncStatus != "SYNCED" }
+                        .map { it.orderId }
+                        .toSet()
+                    val protectedOrderIds = pendingOrderIds + localPendingIds
+                    val remoteOrderIds = snap.salesOrders.map { it.orderId }.toSet()
+
+                    val toUpsert = mutableListOf<SalesOrderEntity>()
+                    for (remote in snap.salesOrders) {
+                        if (remote.orderId in protectedOrderIds) continue
+                        val existing = localOrders[remote.orderId]
+                        if (existing == null) {
+                            toUpsert.add(remote)
+                            ordersAdded++
+                        } else if (existing != remote) {
+                            toUpsert.add(remote)
+                            ordersUpdated++
+                        }
+                    }
+                    if (toUpsert.isNotEmpty()) {
+                        // Room batch insert keeps updates atomic & fast
+                        toUpsert.chunked(200).forEach { dao.insertSalesOrders(it) }
+                    }
+
+                    if (snap.salesComplete) {
+                        val staleIds = localOrders.values
+                            .filter { it.syncStatus == "SYNCED" && it.orderId !in remoteOrderIds && it.orderId !in protectedOrderIds }
+                            .map { it.orderId }
+                        if (staleIds.isNotEmpty()) {
+                            staleIds.chunked(200).forEach { dao.deleteSalesOrdersByIds(it) }
+                            ordersRemoved = staleIds.size
+                        }
+                    }
+                }
+
+                var expensesAdded = 0
+                var expensesRemoved = 0
+                if (snap.hasExpensesPayload) {
+                    val localExpenses = dao.getAllExpenses().associateBy { it.expenseId }
+                    val localPendingIds = localExpenses.values
+                        .filter { it.syncStatus != "SYNCED" }
+                        .map { it.expenseId }
+                        .toSet()
+                    val protectedExpIds = pendingExpenseIds + localPendingIds
+                    val remoteExpIds = snap.expenses.map { it.expenseId }.toSet()
+
+                    val toUpsert = mutableListOf<ExpenseEntryEntity>()
+                    for (remote in snap.expenses) {
+                        if (remote.expenseId in protectedExpIds) continue
+                        val existing = localExpenses[remote.expenseId]
+                        if (existing == null) {
+                            toUpsert.add(remote)
+                            expensesAdded++
+                        } else if (existing != remote) {
+                            toUpsert.add(remote)
+                        }
+                    }
+                    if (toUpsert.isNotEmpty()) {
+                        toUpsert.chunked(200).forEach { dao.insertExpenses(it) }
+                    }
+
+                    if (snap.expensesComplete) {
+                        val staleIds = localExpenses.values
+                            .filter { it.syncStatus == "SYNCED" && it.expenseId !in remoteExpIds && it.expenseId !in protectedExpIds }
+                            .map { it.expenseId }
+                        if (staleIds.isNotEmpty()) {
+                            staleIds.chunked(200).forEach { dao.deleteExpensesByIds(it) }
+                            expensesRemoved = staleIds.size
+                        }
+                    }
+                }
+
+                if (snap.menuItems.isNotEmpty()) {
+                    val existingMenu = dao.getAllMenuItems().associateBy { it.id }
+                    val changedMenu = snap.menuItems
+                        .filter { it.id !in pendingMenuIds }
+                        .map { item -> item.copy(imageUri = existingMenu[item.id]?.imageUri.orEmpty()) }
+                        .filter { existingMenu[it.id] != it }
+                    if (changedMenu.isNotEmpty()) {
+                        dao.upsertMenuItems(changedMenu)
+                    }
+                }
+
+                if (snap.employees.isNotEmpty()) {
+                    val existingEmps = dao.getAllEmployees().associateBy { it.id }
+                    val changedEmps = snap.employees
+                        .filter { it.id !in pendingEmpIds }
+                        .map { emp -> emp.copy(imageUri = existingEmps[emp.id]?.imageUri.orEmpty()) }
+                        .filter { existingEmps[it.id] != it }
+                    if (changedEmps.isNotEmpty()) {
+                        dao.upsertEmployees(changedEmps)
+                    }
+                }
+
+                val result = PullSyncResult(
+                    ordersTotal = snap.salesOrders.size,
+                    ordersAdded = ordersAdded,
+                    ordersUpdated = ordersUpdated,
+                    ordersRemoved = ordersRemoved,
+                    expensesTotal = snap.expenses.size,
+                    expensesAdded = expensesAdded,
+                    expensesRemoved = expensesRemoved,
+                    menuCount = snap.menuItems.size,
+                    employeeCount = snap.employees.size,
+                    salesSupported = snap.hasSalesPayload,
+                    serverVersion = snap.serverVersion
+                )
+
+                if (updateSyncStatus) {
+                    val pendingCount = dao.getPendingSyncOps().size
+                    val statusMsg = when {
+                        !result.salesSupported -> "Connected (Apps Script v${result.serverVersion.ifBlank { "5.0" }} — update to v5.1 for multi-device orders)"
+                        pendingCount > 0 -> "Live synced • $pendingCount queued"
+                        else -> "Live synced • ${result.ordersTotal} orders, ${result.expensesTotal} expenses"
+                    }
+                    settingsStore.saveSyncResult(System.currentTimeMillis(), statusMsg)
+                }
+
+                result
+            }
+        }
+    }
+
     suspend fun syncAllWithSheets(): Result<String> {
         if (isTestingMode) {
             return Result.failure(IllegalStateException("Testing Mode is isolated. Zero changes are sent to Google Sheets."))
@@ -441,25 +604,13 @@ class SmashingRepository(
             return Result.failure(IllegalStateException("Saved locally (${flush.remainingCount} queued): ${flush.lastError}"))
         }
 
-        return sheetsClient.fetchSnapshot(cfg.appsScriptUrl).fold(
-            onSuccess = { snap ->
-                if (snap.menuItems.isNotEmpty()) {
-                    val existingImages = dao.getAllMenuItems().associate { it.id to it.imageUri }
-                    dao.upsertMenuItems(
-                        snap.menuItems.map { item ->
-                            item.copy(imageUri = existingImages[item.id].orEmpty())
-                        }
-                    )
+        return pullRemoteUpdates(updateSyncStatus = true).fold(
+            onSuccess = { pull ->
+                val msg = if (!pull.salesSupported) {
+                    "Update Google Apps Script to v5.1 & deploy New Version to pull old and other-phone orders."
+                } else {
+                    "Synced! Pushed ${flush.syncedCount} • ${pull.ordersTotal} orders (+${pull.ordersAdded} new), ${pull.expensesTotal} expenses"
                 }
-                if (snap.employees.isNotEmpty()) {
-                    val existingImages = dao.getAllEmployees().associate { it.id to it.imageUri }
-                    dao.upsertEmployees(
-                        snap.employees.map { emp ->
-                            emp.copy(imageUri = existingImages[emp.id].orEmpty())
-                        }
-                    )
-                }
-                val msg = "Synced! Pushed ${flush.syncedCount} updates • Menu ${snap.menuItems.size}, Staff ${snap.employees.size}"
                 settingsStore.saveSyncResult(System.currentTimeMillis(), msg)
                 Result.success(msg)
             },
@@ -496,6 +647,7 @@ class SmashingRepository(
     suspend fun saveUpdateChannel(channel: UpdateChannel) =
         settingsStore.saveUpdateChannel(channel)
     suspend fun saveLastUpdateCheck(epochMs: Long) = settingsStore.saveLastUpdateCheck(epochMs)
-    suspend fun saveInstalledReleaseTag(tag: String) = settingsStore.saveInstalledReleaseTag(tag)
+    suspend fun saveInstalledLiveTag(tag: String) = settingsStore.saveInstalledLiveTag(tag)
+    suspend fun saveInstalledTestingTag(tag: String) = settingsStore.saveInstalledTestingTag(tag)
     suspend fun saveSelectedIconId(iconId: String) = settingsStore.saveSelectedIconId(iconId)
 }

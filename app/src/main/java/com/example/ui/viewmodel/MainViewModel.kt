@@ -11,6 +11,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettings
 import com.example.data.local.EmployeeEntity
@@ -22,6 +23,7 @@ import com.example.data.remote.DownloadProgressState
 import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.GitHubUpdateManager
 import com.example.data.remote.GoogleSheetsClient
+import com.example.data.remote.ReleaseVersionHelper
 import com.example.data.remote.UpdateChannel
 import com.example.data.remote.UpdateCheckState
 import com.example.data.repository.CartLine
@@ -161,9 +163,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         isTestingMode = true
     )
 
-    // Starts null on launch so user explicitly chooses Live vs Testing every time they open the app
-    private val _selectedMode = MutableStateFlow<AppMode?>(null)
-    val selectedMode: StateFlow<AppMode?> = _selectedMode.asStateFlow()
+    // Launch directly into Live mode; users can switch to Testing anytime from Setup.
+    private val _selectedMode = MutableStateFlow(AppMode.LIVE)
+    val selectedMode: StateFlow<AppMode> = _selectedMode.asStateFlow()
 
     private val _activeMode = MutableStateFlow(AppMode.LIVE)
     private val activeRepo: SmashingRepository
@@ -181,6 +183,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
 
     private var backgroundSyncJob: Job? = null
+    private var multiDevicePollJob: Job? = null
+    private var isAppForeground: Boolean = true
+    private var hasShownBackendUpgradeHint: Boolean = false
     private var syncRetryAttempt: Int = 0
     private val connectivityManager =
         appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -190,6 +195,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (_activeMode.value == AppMode.LIVE) {
                 syncRetryAttempt = 0
                 scheduleBackgroundSync(immediate = true)
+                startMultiDevicePollingIfEligible()
             }
         }
     }
@@ -252,6 +258,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             liveRepository.ensureSeeded()
             testingRepository.ensureSeeded()
             registerNetworkWatcher()
+            scheduleBackgroundSync(immediate = true)
+            startMultiDevicePollingIfEligible()
         }
     }
 
@@ -261,7 +269,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             networkCallbackRegistered = false
         }
         backgroundSyncJob?.cancel()
+        multiDevicePollJob?.cancel()
         super.onCleared()
+    }
+
+    fun setAppForeground(foreground: Boolean) {
+        isAppForeground = foreground
+        if (foreground && _activeMode.value == AppMode.LIVE) {
+            scheduleBackgroundSync(immediate = true)
+            startMultiDevicePollingIfEligible()
+        } else {
+            multiDevicePollJob?.cancel()
+            multiDevicePollJob = null
+        }
+    }
+
+    private fun startMultiDevicePollingIfEligible() {
+        if (_activeMode.value != AppMode.LIVE || !isAppForeground) {
+            multiDevicePollJob?.cancel()
+            multiDevicePollJob = null
+            return
+        }
+        if (multiDevicePollJob?.isActive == true) return
+        multiDevicePollJob = viewModelScope.launch {
+            while (isActive && _activeMode.value == AppMode.LIVE && isAppForeground) {
+                if (isNetworkAvailable() && !_isSyncing.value) {
+                    val flush = liveRepository.flushPendingSyncQueue()
+                    if (flush.remainingCount == 0) {
+                        val pullRes = liveRepository.pullRemoteUpdates(updateSyncStatus = true)
+                        pullRes.onSuccess { pull ->
+                            when {
+                                !pull.salesSupported && !hasShownBackendUpgradeHint -> {
+                                    hasShownBackendUpgradeHint = true
+                                    _toasts.tryEmit("Update Google Apps Script to v5.1 to load old & other-phone orders.")
+                                }
+                                pull.ordersAdded > 5 -> {
+                                    _toasts.tryEmit("Loaded ${pull.ordersAdded} orders from Google Sheets")
+                                }
+                                pull.ordersAdded > 0 -> {
+                                    _toasts.tryEmit("New order synced from another device (+${pull.ordersAdded})")
+                                }
+                            }
+                        }
+                    }
+                }
+                delay(MULTI_DEVICE_POLL_INTERVAL_MS)
+            }
+        }
     }
 
     private fun registerNetworkWatcher() {
@@ -328,15 +382,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             activeRepo.ensureSeeded()
             if (mode == AppMode.TESTING) {
                 backgroundSyncJob?.cancel()
+                multiDevicePollJob?.cancel()
+                multiDevicePollJob = null
                 _toasts.tryEmit("Testing Sandbox active — Google Sheets & Live DB are fully protected.")
             } else {
                 scheduleBackgroundSync(immediate = true)
+                startMultiDevicePollingIfEligible()
             }
         }
     }
 
-    fun openEnvironmentSelector() {
-        _selectedMode.value = null
+    fun toggleEnvironmentMode() {
+        val next = if (_activeMode.value == AppMode.TESTING) AppMode.LIVE else AppMode.TESTING
+        enterEnvironment(next)
     }
 
     fun addToCart(item: MenuItemEntity, extraCheese: Boolean = false, makeSpicier: Boolean = false) {
@@ -662,8 +720,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             "No ${channel.label} APK release found yet. Push to '${channel.branchHint}' branch to trigger GitHub Actions."
                         )
                     } else {
-                        val currentTag = uiState.value.settings.installedReleaseTag
-                        val isNewer = release.tagName != currentTag
+                        val settings = uiState.value.settings
+                        val currentTag = if (channel == UpdateChannel.LIVE) {
+                            settings.installedLiveTag
+                        } else {
+                            settings.installedTestingTag.ifBlank { "none" }
+                        }
+                        val isNewer = if (channel == UpdateChannel.LIVE) {
+                            ReleaseVersionHelper.isRemoteLiveNewer(release.tagName, currentTag)
+                        } else {
+                            release.tagName != settings.installedTestingTag
+                        }
                         _updateCheckState.value = if (isNewer) {
                             UpdateCheckState.UpdateAvailable(release, isNewerThanCurrent = true)
                         } else {
@@ -690,10 +757,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             result.fold(
                 onSuccess = { apkFile ->
-                    _downloadState.value = DownloadProgressState.ReadyToInstall(apkFile, release.tagName)
+                    _downloadState.value = DownloadProgressState.ReadyToInstall(
+                        apkFile = apkFile,
+                        tagName = release.tagName,
+                        isPrerelease = release.isPrerelease
+                    )
                     val launched = updateManager.launchApkInstaller(appContext, apkFile)
                     if (launched) {
-                        activeRepo.saveInstalledReleaseTag(release.tagName)
+                        recordInstalledReleaseTag(release.tagName, release.isPrerelease)
                         _toasts.tryEmit("Opening installer for ${release.tagName}")
                     } else {
                         _toasts.tryEmit("Allow 'Install unknown apps' for Smashing Burger, then tap Install APK again.")
@@ -707,14 +778,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun launchDownloadedApk(apkFile: File, tagName: String) {
+    fun launchDownloadedApk(apkFile: File, tagName: String, isPrerelease: Boolean = false) {
         viewModelScope.launch {
             val launched = updateManager.launchApkInstaller(appContext, apkFile)
             if (launched) {
-                activeRepo.saveInstalledReleaseTag(tagName)
+                recordInstalledReleaseTag(tagName, isPrerelease)
             } else {
                 _toasts.tryEmit("Please enable 'Install unknown apps', then return and tap Install.")
             }
+        }
+    }
+
+    private suspend fun recordInstalledReleaseTag(tagName: String, isPrerelease: Boolean) {
+        if (isPrerelease || ReleaseVersionHelper.isTestingTag(tagName)) {
+            activeRepo.saveInstalledTestingTag(tagName)
+        } else {
+            activeRepo.saveInstalledLiveTag(tagName)
         }
     }
 
@@ -825,4 +904,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun todayIso(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
     fun currentMonthKey(): String = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
     fun currentYearKey(): String = SimpleDateFormat("yyyy", Locale.US).format(Date())
+
+    companion object {
+        private const val MULTI_DEVICE_POLL_INTERVAL_MS = 12_000L
+    }
 }

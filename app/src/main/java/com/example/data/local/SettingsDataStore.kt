@@ -9,7 +9,9 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.BuildConfig
 import com.example.data.AppConfig
+import com.example.data.remote.ReleaseVersionHelper
 import com.example.data.remote.UpdateChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -27,7 +29,8 @@ data class AppSettings(
     val githubRepo: String = AppConfig.HARDCODED_GITHUB_REPO,
     val githubToken: String = AppConfig.HARDCODED_GITHUB_TOKEN,
     val updateChannel: UpdateChannel = UpdateChannel.LIVE,
-    val installedReleaseTag: String = "v1.0.0",
+    val installedLiveTag: String = ReleaseVersionHelper.normalizeLiveTag(BuildConfig.VERSION_NAME),
+    val installedTestingTag: String = "",
     val lastUpdateCheckMs: Long = 0L,
     val selectedIconId: String = "classic",
     val printerName: String = "",
@@ -54,6 +57,8 @@ class SettingsDataStore(private val context: Context) {
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
         val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
         val INSTALLED_RELEASE_TAG = stringPreferencesKey("installed_release_tag")
+        val INSTALLED_LIVE_TAG = stringPreferencesKey("installed_live_tag")
+        val INSTALLED_TESTING_TAG = stringPreferencesKey("installed_testing_tag")
         val LAST_UPDATE_CHECK_MS = longPreferencesKey("last_update_check_ms")
         val SELECTED_ICON_ID = stringPreferencesKey("selected_icon_id")
         val PRINTER_NAME = stringPreferencesKey("printer_name")
@@ -73,6 +78,16 @@ class SettingsDataStore(private val context: Context) {
         val effectiveRepo = AppConfig.HARDCODED_GITHUB_REPO.ifBlank { prefs[Keys.GITHUB_REPO] ?: "" }
         val effectiveToken = AppConfig.HARDCODED_GITHUB_TOKEN.ifBlank { prefs[Keys.GITHUB_TOKEN] ?: "" }
 
+        val legacyTag = prefs[Keys.INSTALLED_RELEASE_TAG].orEmpty()
+        val storedLiveTag = prefs[Keys.INSTALLED_LIVE_TAG]
+            ?.takeIf { it.isNotBlank() && !ReleaseVersionHelper.isTestingTag(it) }
+            ?: legacyTag.takeIf { it.isNotBlank() && !ReleaseVersionHelper.isTestingTag(it) }
+            ?: ""
+        val builtVersionTag = ReleaseVersionHelper.normalizeLiveTag(BuildConfig.VERSION_NAME)
+        val effectiveLiveTag = ReleaseVersionHelper.pickHigherLiveTag(storedLiveTag, builtVersionTag)
+        val effectiveTestingTag = prefs[Keys.INSTALLED_TESTING_TAG].orEmpty()
+            .ifBlank { legacyTag.takeIf { ReleaseVersionHelper.isTestingTag(it) }.orEmpty() }
+
         AppSettings(
             appsScriptUrl = effectiveUrl,
             gstInclusive = prefs[Keys.GST_INCLUSIVE] ?: true,
@@ -84,7 +99,8 @@ class SettingsDataStore(private val context: Context) {
             githubRepo = effectiveRepo,
             githubToken = effectiveToken,
             updateChannel = channel,
-            installedReleaseTag = prefs[Keys.INSTALLED_RELEASE_TAG] ?: "v1.0.0",
+            installedLiveTag = effectiveLiveTag,
+            installedTestingTag = effectiveTestingTag,
             lastUpdateCheckMs = prefs[Keys.LAST_UPDATE_CHECK_MS] ?: 0L,
             selectedIconId = prefs[Keys.SELECTED_ICON_ID] ?: "classic",
             printerName = prefs[Keys.PRINTER_NAME] ?: "",
@@ -148,8 +164,18 @@ class SettingsDataStore(private val context: Context) {
         context.dataStore.edit { it[Keys.LAST_UPDATE_CHECK_MS] = epochMs }
     }
 
-    suspend fun saveInstalledReleaseTag(tag: String) {
-        context.dataStore.edit { it[Keys.INSTALLED_RELEASE_TAG] = tag }
+    suspend fun saveInstalledLiveTag(tag: String) {
+        val normalized = ReleaseVersionHelper.normalizeLiveTag(tag)
+        if (normalized.isNotBlank() && !ReleaseVersionHelper.isTestingTag(normalized)) {
+            context.dataStore.edit { it[Keys.INSTALLED_LIVE_TAG] = normalized }
+        }
+    }
+
+    suspend fun saveInstalledTestingTag(tag: String) {
+        val trimmed = tag.trim()
+        if (trimmed.isNotBlank()) {
+            context.dataStore.edit { it[Keys.INSTALLED_TESTING_TAG] = trimmed }
+        }
     }
 
     suspend fun saveSelectedIconId(iconId: String) {

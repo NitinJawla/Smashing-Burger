@@ -31,7 +31,7 @@
  * ============================================================================
  */
 
-var SCRIPT_VERSION = "5.0";
+var SCRIPT_VERSION = "5.1";
 var GST_RATE_DEFAULT = 0.05;
 
 var SHEETS = {
@@ -393,14 +393,22 @@ function doGet(e) {
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var isFastPull = (action === "pull");
+
     var menu = readObjects_(ss.getSheetByName(SHEETS.MENU), [
       "id", "name", "category", "description", "sellingPrice", "cogs",
       "costStatus", "isBestSeller", "isNew", "note", "active"
     ]).map(function (m) {
+      m.id = String(m.id || "").trim();
+      m.name = String(m.name || m.id);
+      m.category = String(m.category || "Burgers");
+      m.description = String(m.description || "");
       m.sellingPrice = Number(m.sellingPrice || 0);
       m.cogs = Number(m.cogs || 0);
+      m.costStatus = String(m.costStatus || "Estimated");
       m.isBestSeller = String(m.isBestSeller).toLowerCase() === "true";
       m.isNew = String(m.isNew).toLowerCase() === "true";
+      m.note = String(m.note || "");
       m.active = String(m.active).toLowerCase() !== "false";
       return m;
     });
@@ -408,9 +416,104 @@ function doGet(e) {
     var employees = readObjects_(ss.getSheetByName(SHEETS.EMPLOYEES), [
       "id", "name", "role", "phone", "monthlySalary", "joiningDate", "status", "notes"
     ]).map(function (emp) {
+      emp.id = String(emp.id || "").trim();
+      emp.name = String(emp.name || emp.id);
+      emp.role = String(emp.role || "Chef");
+      emp.phone = String(emp.phone || "");
       emp.monthlySalary = Number(emp.monthlySalary || 0);
+      emp.joiningDate = normalizeDateIso_(emp.joiningDate, "");
+      emp.status = String(emp.status || "Active");
+      emp.notes = String(emp.notes || "");
       return emp;
     });
+
+    // Read full unified Sales ledger (19 columns) for historical + multi-device order sync
+    var salesSheet = ss.getSheetByName(SHEETS.SALES);
+    var sales = [];
+    var salesComplete = false;
+    if (salesSheet) {
+      salesComplete = true;
+      if (salesSheet.getLastRow() > 1) {
+        var sRows = salesSheet.getRange(2, 1, salesSheet.getLastRow() - 1, 19).getValues();
+        for (var si = 0; si < sRows.length; si++) {
+          var sr = sRows[si];
+          var orderId = String(sr[0] || "").trim();
+          if (!orderId) continue;
+          var sDateIso = normalizeDateIso_(sr[2], sr[3]);
+          var sMonthKey = normalizeMonthKey_(sr[4], sr[3]) || sDateIso.slice(0, 7);
+          var sTs = Number(sr[1]);
+          if (!sTs || isNaN(sTs)) {
+            sTs = Date.parse(sDateIso + "T12:00:00Z") || 0;
+          }
+          var sItemsJson = String(sr[17] || "[]").trim();
+          if (!sItemsJson) sItemsJson = "[]";
+          sales.push({
+            orderId: orderId,
+            timestampMs: sTs,
+            dateIso: sDateIso,
+            monthKey: sMonthKey,
+            orderStatus: String(sr[7] || "SERVED").trim().toUpperCase(),
+            customerName: String(sr[8] || ""),
+            paymentMode: String(sr[9] || "UPI"),
+            totalQty: Math.round(Number(sr[10] || 0)),
+            grossAmount: Number(sr[11] || 0),
+            gstAmount: Number(sr[12] || 0),
+            netRevenue: Number(sr[13] || 0),
+            totalCogs: Number(sr[14] || 0),
+            netProfit: Number(sr[15] || 0),
+            summaryText: String(sr[16] || ""),
+            itemsJson: sItemsJson,
+            note: String(sr[18] || "")
+          });
+        }
+      }
+    }
+
+    // Read full unified Expenses ledger (11 columns) for historical + multi-device expense sync
+    var expSheet = ss.getSheetByName(SHEETS.EXPENSES);
+    var expenses = [];
+    var expensesComplete = false;
+    if (expSheet) {
+      expensesComplete = true;
+      if (expSheet.getLastRow() > 1) {
+        var eRows = expSheet.getRange(2, 1, expSheet.getLastRow() - 1, 11).getValues();
+        for (var ei = 0; ei < eRows.length; ei++) {
+          var er = eRows[ei];
+          var expenseId = String(er[0] || "").trim();
+          if (!expenseId) continue;
+          var eDateIso = normalizeDateIso_(er[2], er[3]);
+          var eMonthKey = normalizeMonthKey_(er[4], er[3]) || eDateIso.slice(0, 7);
+          var eTs = Number(er[1]);
+          if (!eTs || isNaN(eTs)) {
+            eTs = Date.parse(eDateIso + "T12:00:00Z") || 0;
+          }
+          expenses.push({
+            expenseId: expenseId,
+            timestampMs: eTs,
+            dateIso: eDateIso,
+            monthKey: eMonthKey,
+            category: String(er[7] || "Kitchen"),
+            description: String(er[8] || ""),
+            paidBy: String(er[9] || "Aakash"),
+            amount: Number(er[10] || 0)
+          });
+        }
+      }
+    }
+
+    if (isFastPull) {
+      return jsonOut_({
+        ok: true,
+        version: SCRIPT_VERSION,
+        serverTimeMs: Date.now(),
+        menu: menu,
+        employees: employees,
+        sales: sales,
+        expenses: expenses,
+        salesComplete: salesComplete,
+        expensesComplete: expensesComplete
+      });
+    }
 
     var allSummaries = readObjects_(ss.getSheetByName(SHEETS.SUMMARY), [
       "periodType", "periodKey", "year", "month", "monthNum", "day",
@@ -452,8 +555,13 @@ function doGet(e) {
     return jsonOut_({
       ok: true,
       version: SCRIPT_VERSION,
+      serverTimeMs: Date.now(),
       menu: menu,
       employees: employees,
+      sales: sales,
+      expenses: expenses,
+      salesComplete: salesComplete,
+      expensesComplete: expensesComplete,
       yearlySummary: yearlySummary,
       monthlySummary: monthlySummary,
       weeklySummary: weeklySummary

@@ -4,6 +4,12 @@ on:
   push:
     branches: [main, staging, develop]
   workflow_dispatch:
+    inputs:
+      app_version:
+        description: "Live versionName override (leave blank to use versionName from app/build.gradle.kts)"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: write
@@ -51,10 +57,12 @@ jobs:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           RUN_NUM: ${{ github.run_number }}
+          APP_VERSION_INPUT: ${{ inputs.app_version }}
         run: |
           chmod +x gradlew || true
           APP_VERSION_CODE=$((100 + RUN_NUM))
-          APP_VERSION_NAME="1.0.${RUN_NUM}"
+          DEFAULT_VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -n 's/.*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
+          APP_VERSION_NAME="${APP_VERSION_INPUT:-${DEFAULT_VERSION_NAME:-1.0.1}}"
           echo "Building versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME}"
           if [ -n "${{ env.KEYSTORE_PATH }}" ]; then
             ./gradlew :app:assembleRelease -PappVersionCode="$APP_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME" --no-daemon

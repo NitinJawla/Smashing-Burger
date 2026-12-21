@@ -67,7 +67,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.example.BuildConfig
 import com.example.data.AppConfig
 import com.example.data.local.MenuItemEntity
 import com.example.data.remote.DownloadProgressState
@@ -163,7 +162,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     OutlinedButton(
-                        onClick = { viewModel.openEnvironmentSelector() },
+                        onClick = { viewModel.toggleEnvironmentMode() },
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -172,7 +171,7 @@ fun SettingsScreen(
                         Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = if (state.isTestingMode) "Switch to Live / Testing Picker" else "Switch to Testing Version",
+                            text = if (state.isTestingMode) "Switch to Live App" else "Switch to Testing Version",
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -401,21 +400,29 @@ fun SettingsScreen(
                             Text("App Updates", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         }
                         StatusPill(
-                            text = "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                            backgroundColor = SmashingBlueSoft,
-                            contentColor = SmashingBlue
+                            text = "Live ${state.settings.installedLiveTag}",
+                            backgroundColor = SmashingGreenSoft,
+                            contentColor = SmashingGreen
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (githubConfigured) {
-                            "Every push builds one Testing APK. Promote the tested build to Live on GitHub when ready."
+                            "Version tracks Live deployment (${state.settings.installedLiveTag}). Every push builds a Testing APK first; promote to Live on GitHub when ready."
                         } else {
                             "Update source is locked and managed by admin. Once configured, updates download and install right here."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (state.settings.updateChannel == UpdateChannel.TESTING && state.settings.installedTestingTag.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Installed Testing build: ${state.settings.installedTestingTag}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SmashingPurple
+                        )
+                    }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -529,7 +536,7 @@ fun SettingsScreen(
                                         }
                                         is DownloadProgressState.ReadyToInstall -> {
                                             Button(
-                                                onClick = { viewModel.launchDownloadedApk(dl.apkFile, dl.tagName) },
+                                                onClick = { viewModel.launchDownloadedApk(dl.apkFile, dl.tagName, dl.isPrerelease) },
                                                 colors = ButtonDefaults.buttonColors(containerColor = SmashingGreen, contentColor = PureWhite),
                                                 modifier = Modifier.fillMaxWidth()
                                             ) {
