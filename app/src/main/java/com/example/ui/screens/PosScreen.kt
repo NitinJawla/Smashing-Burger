@@ -64,6 +64,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.local.MenuItemEntity
+import com.example.data.repository.SmashingRepository
 import com.example.ui.components.EntityImageThumbnail
 import com.example.ui.components.PureVegBadge
 import com.example.ui.components.StatusPill
@@ -526,8 +527,6 @@ private fun CheckoutBottomSheetContent(
     viewModel: MainViewModel,
     onClose: () -> Unit
 ) {
-    val paymentModes = listOf("UPI", "Cash", "Card", "Swiggy/Zomato")
-    var paymentMode by remember { mutableStateOf("UPI") }
     var customerName by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var printBill by remember(state.settings.printBillOnSubmit) { mutableStateOf(state.settings.printBillOnSubmit) }
@@ -628,21 +627,12 @@ private fun CheckoutBottomSheetContent(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text("Payment Mode", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Spacer(modifier = Modifier.height(4.dp))
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(paymentModes) { mode ->
-                FilterChip(
-                    selected = paymentMode == mode,
-                    onClick = { paymentMode = mode },
-                    label = { Text(mode, fontWeight = FontWeight.SemiBold) },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = SmashingAmber,
-                        selectedLabelColor = SmashingAmberInk
-                    )
-                )
-            }
-        }
+        Text(
+            text = "Payment (UPI or Cash) is selected when marking the order Served.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag("checkout_deferred_payment_hint")
+        )
 
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -714,7 +704,13 @@ private fun CheckoutBottomSheetContent(
         Spacer(modifier = Modifier.height(14.dp))
         Button(
             onClick = {
-                viewModel.submitOrder(paymentMode, customerName, note, printBill, printKot) {
+                viewModel.submitOrder(
+                    paymentMode = SmashingRepository.PAYMENT_MODE_UNPAID,
+                    customerName = customerName,
+                    note = note,
+                    printBill = printBill,
+                    printKot = printKot
+                ) {
                     onClose()
                 }
             },

@@ -1,7 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,9 +27,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Schedule
@@ -61,6 +69,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.local.SalesOrderEntity
 import com.example.data.repository.CartLine
+import com.example.data.repository.SmashingRepository
 import com.example.data.repository.computeOrderTotals
 import com.example.ui.components.StatusPill
 import com.example.ui.components.formatInr
@@ -90,15 +99,28 @@ fun OrdersQueueView(
     viewModel: MainViewModel,
     modifier: Modifier = Modifier
 ) {
+    var dateSection by remember { mutableStateOf("Today") }
     var statusFilter by remember { mutableStateOf("All") }
     var orderToEdit by remember { mutableStateOf<SalesOrderEntity?>(null) }
     var orderToDelete by remember { mutableStateOf<SalesOrderEntity?>(null) }
 
-    val pendingCount = remember(state.salesOrders) { state.salesOrders.count { it.orderStatus != "SERVED" } }
-    val servedCount = remember(state.salesOrders) { state.salesOrders.count { it.orderStatus == "SERVED" } }
+    val todayIso = remember { viewModel.todayIso() }
+    val todayOrders = remember(state.salesOrders, todayIso) {
+        state.salesOrders.filter { it.dateIso == todayIso }
+    }
+    val historyOrders = remember(state.salesOrders, todayIso) {
+        state.salesOrders.filter { it.dateIso != todayIso }
+    }
+    val earlierPendingCount = remember(historyOrders) {
+        historyOrders.count { it.orderStatus != "SERVED" }
+    }
 
-    val filtered = remember(state.salesOrders, statusFilter) {
-        state.salesOrders.filter { order ->
+    val sectionOrders = if (dateSection == "Today") todayOrders else historyOrders
+    val pendingCount = remember(sectionOrders) { sectionOrders.count { it.orderStatus != "SERVED" } }
+    val servedCount = remember(sectionOrders) { sectionOrders.count { it.orderStatus == "SERVED" } }
+
+    val filtered = remember(sectionOrders, statusFilter) {
+        sectionOrders.filter { order ->
             when (statusFilter) {
                 "Pending" -> order.orderStatus != "SERVED"
                 "Served" -> order.orderStatus == "SERVED"
@@ -108,13 +130,84 @@ fun OrdersQueueView(
     }
 
     Column(modifier = modifier.fillMaxSize()) {
-        // Filter strip
+        // Today vs Historical segmented toggle (defaults to Today for easy live order management)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                "Today" to "Today (${todayOrders.size})",
+                "History" to "Historical (${historyOrders.size})"
+            ).forEach { (key, label) ->
+                val active = dateSection == key
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (active) SmashingCharcoal else MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable {
+                            dateSection = key
+                            statusFilter = "All"
+                        }
+                        .testTag("orders_section_${key.lowercase()}")
+                ) {
+                    Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = if (active) SmashingGoldOnDark else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Safety alert if an earlier-day order is still Pending
+        if (dateSection == "Today" && earlierPendingCount > 0) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = SmashingAmberSoft,
+                border = BorderStroke(1.dp, SmashingAmber),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clickable {
+                        dateSection = "History"
+                        statusFilter = "Pending"
+                    }
+                    .testTag("earlier_pending_orders_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "$earlierPendingCount earlier order${if (earlierPendingCount == 1) "" else "s"} still Pending",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SmashingAmberInk
+                    )
+                    Text(
+                        text = "View →",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = SmashingAmberInk
+                    )
+                }
+            }
+        }
+
+        // Status filter strip scoped to active section
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             val options = listOf(
-                "All" to "All (${state.salesOrders.size})",
+                "All" to "All (${sectionOrders.size})",
                 "Pending" to "Pending ($pendingCount)",
                 "Served" to "Served ($servedCount)"
             )
@@ -156,16 +249,36 @@ fun OrdersQueueView(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = if (state.salesOrders.isEmpty()) "No orders placed yet" else "No $statusFilter orders",
+                        text = when {
+                            dateSection == "Today" && todayOrders.isEmpty() -> "No orders placed today yet"
+                            dateSection == "History" && historyOrders.isEmpty() -> "No historical orders yet"
+                            else -> "No $statusFilter orders"
+                        },
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Orders punched in POS appear here so you can mark them Served, edit changes, or cancel.",
+                        text = if (dateSection == "Today") {
+                            "Orders punched in POS today appear here. Previous days move automatically to Historical."
+                        } else {
+                            "Orders from previous days and imported records appear here."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (dateSection == "Today" && historyOrders.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        OutlinedButton(
+                            onClick = {
+                                dateSection = "History"
+                                statusFilter = "All"
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text("View Historical (${historyOrders.size})", fontWeight = FontWeight.Bold)
+                        }
+                    }
                 }
             }
         } else {
@@ -178,7 +291,8 @@ fun OrdersQueueView(
                     OrderTicketCard(
                         order = order,
                         hasPrinter = state.settings.hasPrinter,
-                        onToggleStatus = { viewModel.toggleOrderStatus(order) },
+                        onMarkServed = { mode -> viewModel.markOrderServed(order, mode) },
+                        onMarkPending = { viewModel.toggleOrderStatus(order) },
                         onPrintBill = { viewModel.printOrderBill(order) },
                         onPrintKot = { viewModel.printOrderKot(order) },
                         onEdit = { orderToEdit = order },
@@ -245,15 +359,29 @@ fun OrdersQueueView(
 private fun OrderTicketCard(
     order: SalesOrderEntity,
     hasPrinter: Boolean,
-    onToggleStatus: () -> Unit,
+    onMarkServed: (String) -> Unit,
+    onMarkPending: () -> Unit,
     onPrintBill: () -> Unit,
     onPrintKot: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isServed = order.orderStatus == "SERVED"
+    var choosingPayment by remember(order.orderId, isServed) { mutableStateOf(false) }
     val timeLabel = remember(order.timestampMs) {
         SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(order.timestampMs))
+    }
+    val payLabel = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+    val isUnpaid = payLabel.equals(SmashingRepository.PAYMENT_MODE_UNPAID, ignoreCase = true)
+    val payBg = when {
+        isUnpaid -> MaterialTheme.colorScheme.surfaceVariant
+        payLabel.equals(SmashingRepository.PAYMENT_MODE_CASH, ignoreCase = true) -> SmashingGreenSoft
+        else -> SmashingBlueSoft
+    }
+    val payFg = when {
+        isUnpaid -> MaterialTheme.colorScheme.onSurfaceVariant
+        payLabel.equals(SmashingRepository.PAYMENT_MODE_CASH, ignoreCase = true) -> SmashingGreen
+        else -> SmashingBlue
     }
 
     Surface(
@@ -284,9 +412,9 @@ private fun OrderTicketCard(
                             contentColor = if (isServed) SmashingGreen else SmashingAmberInk
                         )
                         StatusPill(
-                            text = order.paymentMode,
-                            backgroundColor = SmashingBlueSoft,
-                            contentColor = SmashingBlue
+                            text = payLabel,
+                            backgroundColor = payBg,
+                            contentColor = payFg
                         )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
@@ -343,54 +471,126 @@ private fun OrderTicketCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = onToggleStatus,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isServed) MaterialTheme.colorScheme.surfaceVariant else SmashingGreen,
-                        contentColor = if (isServed) MaterialTheme.colorScheme.onSurface else PureWhite
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("toggle_status_${order.orderId}")
-                ) {
-                    Icon(
-                        imageVector = if (isServed) Icons.Rounded.Undo else Icons.Rounded.CheckCircle,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (isServed) "Mark Pending" else "Mark Served",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                }
+            AnimatedContent(
+                targetState = choosingPayment && !isServed,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "serve_payment_split"
+            ) { showSplitPayment ->
+                if (showSplitPayment) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                choosingPayment = false
+                                onMarkServed(SmashingRepository.PAYMENT_MODE_UPI)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SmashingBlue,
+                                contentColor = PureWhite
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("serve_upi_${order.orderId}")
+                        ) {
+                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("UPI", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                        }
 
-                OutlinedButton(
-                    onClick = onEdit,
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                    modifier = Modifier.testTag("edit_order_${order.orderId}")
-                ) {
-                    Icon(Icons.Rounded.Edit, contentDescription = "Edit order", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Edit", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                }
+                        Button(
+                            onClick = {
+                                choosingPayment = false
+                                onMarkServed(SmashingRepository.PAYMENT_MODE_CASH)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = SmashingGreen,
+                                contentColor = PureWhite
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("serve_cash_${order.orderId}")
+                        ) {
+                            Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Cash", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                        }
 
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("delete_order_${order.orderId}")
-                ) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = "Cancel and delete order",
-                        tint = SmashingRed
-                    )
+                        IconButton(
+                            onClick = { choosingPayment = false },
+                            modifier = Modifier.testTag("cancel_serve_payment_${order.orderId}")
+                        ) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Cancel payment selection",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Button(
+                            onClick = {
+                                if (isServed) onMarkPending() else choosingPayment = true
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isServed) MaterialTheme.colorScheme.surfaceVariant else SmashingGreen,
+                                contentColor = if (isServed) MaterialTheme.colorScheme.onSurface else PureWhite
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("toggle_status_${order.orderId}")
+                        ) {
+                            Icon(
+                                imageVector = if (isServed) Icons.Rounded.Undo else Icons.Rounded.CheckCircle,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isServed) "Mark Pending" else "Mark Served",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onEdit,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("edit_order_${order.orderId}")
+                        ) {
+                            Icon(Icons.Rounded.Edit, contentDescription = "Edit order", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Edit", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                        }
+
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.testTag("delete_order_${order.orderId}")
+                        ) {
+                            Icon(
+                                Icons.Rounded.DeleteOutline,
+                                contentDescription = "Cancel and delete order",
+                                tint = SmashingRed
+                            )
+                        }
+                    }
                 }
             }
 
@@ -717,8 +917,12 @@ private fun EditOrderSheetContent(
         }
 
         Spacer(modifier = Modifier.height(6.dp))
+        val editPaymentModes = remember(order.paymentMode) {
+            (listOf(SmashingRepository.PAYMENT_MODE_UNPAID, "UPI", "Cash", "Card", "Swiggy/Zomato") +
+                listOf(order.paymentMode).filter { it.isNotBlank() }).distinct()
+        }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(listOf("UPI", "Cash", "Card", "Swiggy/Zomato")) { mode ->
+            items(editPaymentModes) { mode ->
                 FilterChip(
                     selected = paymentMode == mode,
                     onClick = { paymentMode = mode },

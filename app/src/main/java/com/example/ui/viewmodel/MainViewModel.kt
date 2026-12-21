@@ -459,7 +459,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun submitOrder(
-        paymentMode: String,
+        paymentMode: String = SmashingRepository.PAYMENT_MODE_UNPAID,
         customerName: String,
         note: String,
         printBill: Boolean = uiState.value.settings.printBillOnSubmit,
@@ -518,6 +518,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val next = repo.toggleOrderStatus(order)
             val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
             _toasts.tryEmit("Order ${order.orderId} marked $next$tail")
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+        }
+    }
+
+    fun markOrderServed(order: SalesOrderEntity, paymentMode: String) {
+        val repo = activeRepo
+        viewModelScope.launch {
+            val mode = repo.markOrderServed(order, paymentMode)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+            _toasts.tryEmit("Order ${order.orderId} served • Paid via $mode$tail")
             if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
@@ -589,6 +599,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
             } catch (e: Exception) {
                 _toasts.tryEmit("Failed to log expense: ${e.message}")
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun updateExpense(
+        original: ExpenseEntryEntity,
+        category: String,
+        description: String,
+        paidBy: String,
+        amount: Double,
+        dateIso: String,
+        onComplete: () -> Unit
+    ) {
+        if (description.isBlank() || amount <= 0.0) {
+            _toasts.tryEmit("Enter description and valid amount")
+            return
+        }
+        val cleanDate = dateIso.trim()
+        if (!Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(cleanDate)) {
+            _toasts.tryEmit("Use date format YYYY-MM-DD (e.g. ${todayIso()})")
+            return
+        }
+        val repo = activeRepo
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                repo.updateExpense(original, category, description, paidBy, amount, cleanDate)
+                _toasts.tryEmit(
+                    if (repo.isTestingMode) "Expense updated in Testing Sandbox only"
+                    else "Expense updated • Syncing in background"
+                )
+                onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+            } catch (e: Exception) {
+                _toasts.tryEmit("Failed to update expense: ${e.message}")
             } finally {
                 _isSubmitting.value = false
             }

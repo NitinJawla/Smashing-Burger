@@ -69,6 +69,9 @@ interface AppDao {
     @Query("UPDATE sales_orders SET orderStatus = :orderStatus, syncStatus = 'PENDING' WHERE orderId = :orderId")
     suspend fun updateOrderStatus(orderId: String, orderStatus: String)
 
+    @Query("UPDATE sales_orders SET orderStatus = :orderStatus, paymentMode = :paymentMode, syncStatus = 'PENDING' WHERE orderId = :orderId")
+    suspend fun updateOrderServedWithPayment(orderId: String, orderStatus: String, paymentMode: String)
+
     @Query("SELECT * FROM sales_orders ORDER BY timestampMs DESC")
     suspend fun getAllSalesOrders(): List<SalesOrderEntity>
 

@@ -179,7 +179,7 @@ class SmashingRepository(
 
     suspend fun submitOrder(
         cartLines: List<CartLine>,
-        paymentMode: String,
+        paymentMode: String = PAYMENT_MODE_UNPAID,
         customerName: String,
         note: String
     ): SalesOrderEntity {
@@ -205,7 +205,7 @@ class SmashingRepository(
             netRevenue = totals.netRevenue,
             totalCogs = totals.totalCogs,
             netProfit = totals.netProfit,
-            paymentMode = paymentMode,
+            paymentMode = paymentMode.trim().ifBlank { PAYMENT_MODE_UNPAID },
             customerName = customerName.trim(),
             note = note.trim(),
             orderStatus = "PENDING",
@@ -243,6 +243,26 @@ class SmashingRepository(
             )
         }
         return nextStatus
+    }
+
+    suspend fun markOrderServed(order: SalesOrderEntity, paymentMode: String): String {
+        val cleanPaymentMode = paymentMode.trim().ifBlank { PAYMENT_MODE_UPI }
+        dao.updateOrderServedWithPayment(order.orderId, "SERVED", cleanPaymentMode)
+
+        if (isTestingMode) {
+            dao.updateSalesSyncStatus(order.orderId, "SANDBOX")
+            return cleanPaymentMode
+        }
+
+        // Queue full order upsert so existing Apps Script update_order updates BOTH
+        // OrderStatus (Col H) and PaymentMode (Col J) with zero script changes.
+        queueOp(
+            opType = OP_ORDER_UPSERT,
+            entityId = order.orderId,
+            monthKey = order.monthKey,
+            replaceTypes = listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS)
+        )
+        return cleanPaymentMode
     }
 
     suspend fun updateExistingOrder(
@@ -320,6 +340,43 @@ class SmashingRepository(
             opType = OP_EXPENSE_UPSERT,
             entityId = expenseId,
             monthKey = monthKey,
+            replaceTypes = listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)
+        )
+    }
+
+    suspend fun updateExpense(
+        original: ExpenseEntryEntity,
+        category: String,
+        description: String,
+        paidBy: String,
+        amount: Double,
+        dateIso: String
+    ) {
+        val cleanDate = dateIso.trim().takeIf { Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(it) } ?: original.dateIso
+        val monthKey = cleanDate.take(7)
+        val updatedTs = if (cleanDate == original.dateIso) {
+            original.timestampMs
+        } else {
+            runCatching {
+                SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).parse("$cleanDate 12:00")?.time
+            }.getOrNull() ?: original.timestampMs
+        }
+
+        val updated = original.copy(
+            timestampMs = updatedTs,
+            dateIso = cleanDate,
+            monthKey = monthKey,
+            category = category.trim().ifBlank { original.category },
+            description = description.trim(),
+            paidBy = paidBy.trim().ifBlank { original.paidBy },
+            amount = amount,
+            syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
+        )
+        dao.insertExpense(updated)
+        queueOp(
+            opType = OP_EXPENSE_UPSERT,
+            entityId = updated.expenseId,
+            monthKey = updated.monthKey,
             replaceTypes = listOf(OP_EXPENSE_UPSERT, OP_EXPENSE_DELETE)
         )
     }
@@ -630,6 +687,10 @@ class SmashingRepository(
         const val OP_MENU_UPSERT = "MENU_UPSERT"
         const val OP_EMP_UPSERT = "EMP_UPSERT"
         const val OP_EMP_DELETE = "EMP_DELETE"
+
+        const val PAYMENT_MODE_UNPAID = "Unpaid"
+        const val PAYMENT_MODE_UPI = "UPI"
+        const val PAYMENT_MODE_CASH = "Cash"
     }
 
     suspend fun saveGstSettings(inclusive: Boolean, rate: Double) = settingsStore.saveGstSettings(inclusive, rate)
