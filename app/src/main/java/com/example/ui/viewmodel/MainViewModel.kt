@@ -257,6 +257,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             liveRepository.ensureSeeded()
             testingRepository.ensureSeeded()
+            // Always launch in Live mode checking Live releases only, so shop phones never stay stuck on Testing.
+            liveRepository.saveUpdateChannel(UpdateChannel.LIVE)
             registerNetworkWatcher()
             scheduleBackgroundSync(immediate = true)
             startMultiDevicePollingIfEligible()
@@ -378,13 +380,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _cart.value = emptyList()
         _activeMode.value = mode
         _selectedMode.value = mode
+        _updateCheckState.value = UpdateCheckState.Idle
+        _downloadState.value = DownloadProgressState.Idle
+        val modeChannel = if (mode == AppMode.TESTING) UpdateChannel.TESTING else UpdateChannel.LIVE
         viewModelScope.launch {
             activeRepo.ensureSeeded()
+            activeRepo.saveUpdateChannel(modeChannel)
             if (mode == AppMode.TESTING) {
                 backgroundSyncJob?.cancel()
                 multiDevicePollJob?.cancel()
                 multiDevicePollJob = null
-                _toasts.tryEmit("Testing Sandbox active — Google Sheets & Live DB are fully protected.")
+                _toasts.tryEmit("Testing Sandbox active — Google Sheets protected & Testing updates enabled.")
             } else {
                 scheduleBackgroundSync(immediate = true)
                 startMultiDevicePollingIfEligible()
@@ -745,35 +751,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- GitHub In-App Updates (Testing & Live) ---
 
     fun setUpdateChannel(channel: UpdateChannel) {
+        val modeChannel = if (_activeMode.value == AppMode.TESTING) UpdateChannel.TESTING else UpdateChannel.LIVE
         viewModelScope.launch {
-            activeRepo.saveUpdateChannel(channel)
+            activeRepo.saveUpdateChannel(modeChannel)
             _updateCheckState.value = UpdateCheckState.Idle
             _downloadState.value = DownloadProgressState.Idle
-            _toasts.tryEmit("Switched update channel to ${channel.label}")
+            if (channel != modeChannel) {
+                _toasts.tryEmit(
+                    if (modeChannel == UpdateChannel.LIVE) {
+                        "Switch to Testing Mode first to check Testing builds."
+                    } else {
+                        "Switch to Live Mode to check promoted Live releases."
+                    }
+                )
+            }
         }
     }
 
     fun saveAndCheckGitHubUpdate(repoSlug: String, token: String, channel: UpdateChannel) {
+        val lockedChannel = if (_activeMode.value == AppMode.TESTING) UpdateChannel.TESTING else UpdateChannel.LIVE
         viewModelScope.launch {
-            activeRepo.saveGitHubConfig(repoSlug, token, channel)
+            activeRepo.saveGitHubConfig(repoSlug, token, lockedChannel)
             _updateCheckState.value = UpdateCheckState.Checking
             _downloadState.value = DownloadProgressState.Idle
-            val res = updateManager.checkLatestRelease(repoSlug, channel, token)
+            val res = updateManager.checkLatestRelease(repoSlug, lockedChannel, token)
             activeRepo.saveLastUpdateCheck(System.currentTimeMillis())
             res.fold(
                 onSuccess = { release ->
                     if (release == null) {
                         _updateCheckState.value = UpdateCheckState.Error(
-                            "No ${channel.label} APK release found yet. Push to '${channel.branchHint}' branch to trigger GitHub Actions."
+                            if (lockedChannel == UpdateChannel.LIVE) {
+                                "No promoted Live APK release found yet. Testing builds stay hidden until promoted on GitHub."
+                            } else {
+                                "No Testing pre-release APK found yet. Push to '${lockedChannel.branchHint}' to trigger a build."
+                            }
                         )
                     } else {
                         val settings = uiState.value.settings
-                        val currentTag = if (channel == UpdateChannel.LIVE) {
+                        val currentTag = if (lockedChannel == UpdateChannel.LIVE) {
                             settings.installedLiveTag
                         } else {
                             settings.installedTestingTag.ifBlank { "none" }
                         }
-                        val isNewer = if (channel == UpdateChannel.LIVE) {
+                        val isNewer = if (lockedChannel == UpdateChannel.LIVE) {
                             ReleaseVersionHelper.isRemoteLiveNewer(release.tagName, currentTag)
                         } else {
                             release.tagName != settings.installedTestingTag
@@ -781,10 +801,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _updateCheckState.value = if (isNewer) {
                             UpdateCheckState.UpdateAvailable(release, isNewerThanCurrent = true)
                         } else {
-                            UpdateCheckState.UpToDate(currentTag, channel)
+                            UpdateCheckState.UpToDate(currentTag, lockedChannel)
                         }
                         _toasts.tryEmit(
-                            if (isNewer) "Update found: ${release.tagName}" else "You're on latest ${channel.label} (${release.tagName})"
+                            if (isNewer) "Update found: ${release.tagName}" else "You're on latest ${lockedChannel.label} (${release.tagName})"
                         )
                     }
                 },

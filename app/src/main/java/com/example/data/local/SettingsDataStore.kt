@@ -167,7 +167,10 @@ class SettingsDataStore(private val context: Context) {
     suspend fun saveInstalledLiveTag(tag: String) {
         val normalized = ReleaseVersionHelper.normalizeLiveTag(tag)
         if (normalized.isNotBlank() && !ReleaseVersionHelper.isTestingTag(normalized)) {
-            context.dataStore.edit { it[Keys.INSTALLED_LIVE_TAG] = normalized }
+            context.dataStore.edit {
+                it[Keys.INSTALLED_LIVE_TAG] = normalized
+                it.remove(Keys.INSTALLED_TESTING_TAG)
+            }
         }
     }
 

@@ -56,7 +56,20 @@ sealed class DownloadProgressState {
 object ReleaseVersionHelper {
     fun isTestingTag(tag: String): Boolean {
         val lower = tag.trim().lowercase()
-        return lower.contains("testing") || lower.contains("beta") || lower.contains("alpha") || lower.contains("pre")
+        return lower.contains("testing") ||
+            lower.contains("-test") ||
+            lower.contains("beta") ||
+            lower.contains("alpha") ||
+            lower.contains("pre") ||
+            lower.contains("staging")
+    }
+
+    fun matchesChannel(isPrerelease: Boolean, tagName: String, channel: UpdateChannel): Boolean {
+        val testing = isPrerelease || isTestingTag(tagName)
+        return when (channel) {
+            UpdateChannel.TESTING -> testing
+            UpdateChannel.LIVE -> !testing
+        }
     }
 
     fun normalizeLiveTag(tag: String): String {
@@ -162,11 +175,7 @@ class GitHubUpdateManager {
                     if (rel.optBoolean("draft", false)) continue
                     val isPre = rel.optBoolean("prerelease", false)
                     val tag = rel.optString("tag_name", "")
-                    val matchesChannel = when (channel) {
-                        UpdateChannel.TESTING -> isPre || tag.contains("testing", true) || tag.contains("beta", true)
-                        UpdateChannel.LIVE -> !isPre && !tag.contains("testing", true)
-                    }
-                    if (!matchesChannel) continue
+                    if (!ReleaseVersionHelper.matchesChannel(isPre, tag, channel)) continue
 
                     val assets = rel.optJSONArray("assets") ?: continue
                     var apkName = ""

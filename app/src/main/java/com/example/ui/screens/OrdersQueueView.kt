@@ -13,9 +13,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -660,8 +662,10 @@ private fun EditOrderSheetContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.8f)
+                .navigationBarsPadding()
                 .padding(horizontal = 16.dp)
-                .padding(bottom = 20.dp)
+                .padding(bottom = 16.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -740,7 +744,7 @@ private fun EditOrderSheetContent(
                 bottomPadding = 12.dp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(440.dp)
+                    .weight(1f)
             )
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -800,8 +804,10 @@ private fun EditOrderSheetContent(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .fillMaxHeight(0.8f)
+            .navigationBarsPadding()
             .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp)
+            .padding(bottom = 16.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -831,7 +837,7 @@ private fun EditOrderSheetContent(
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
-                .height((lines.size * 92).coerceIn(88, 220).dp),
+                .weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(lines.indices.toList(), key = { "${lines[it].menuItem.id}_${lines[it].extraCheese}_${lines[it].makeSpicier}_$it" }) { idx ->

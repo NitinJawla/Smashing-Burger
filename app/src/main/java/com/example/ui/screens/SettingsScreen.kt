@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Verified
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -51,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -70,6 +72,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AppConfig
 import com.example.data.local.MenuItemEntity
 import com.example.data.remote.DownloadProgressState
+import com.example.data.remote.GitHubReleaseInfo
 import com.example.data.remote.UpdateChannel
 import com.example.data.remote.UpdateCheckState
 import com.example.ui.components.EntityImageThumbnail
@@ -79,6 +82,7 @@ import com.example.ui.components.formatInr
 import com.example.ui.theme.PureWhite
 import com.example.ui.theme.SmashingAmber
 import com.example.ui.theme.SmashingAmberInk
+import com.example.ui.theme.SmashingAmberSoft
 import com.example.ui.theme.SmashingBlue
 import com.example.ui.theme.SmashingBlueSoft
 import com.example.ui.theme.SmashingGreen
@@ -107,6 +111,7 @@ fun SettingsScreen(
     var showMenuEditor by remember { mutableStateOf(false) }
     var editingMenuItem by remember { mutableStateOf<MenuItemEntity?>(null) }
     var addingMenuItem by remember { mutableStateOf(false) }
+    var pendingTestingRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     val dbConfigured = state.settings.appsScriptUrl.isNotBlank()
     val githubConfigured = state.settings.githubRepo.isNotBlank()
@@ -400,22 +405,25 @@ fun SettingsScreen(
                             Text("App Updates", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         }
                         StatusPill(
-                            text = "Live ${state.settings.installedLiveTag}",
-                            backgroundColor = SmashingGreenSoft,
-                            contentColor = SmashingGreen
+                            text = if (state.isTestingMode) "TEST UPDATES" else "Live ${state.settings.installedLiveTag}",
+                            backgroundColor = if (state.isTestingMode) SmashingPurpleSoft else SmashingGreenSoft,
+                            contentColor = if (state.isTestingMode) SmashingPurple else SmashingGreen
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (githubConfigured) {
-                            "Version tracks Live deployment (${state.settings.installedLiveTag}). Every push builds a Testing APK first; promote to Live on GitHub when ready."
-                        } else {
-                            "Update source is locked and managed by admin. Once configured, updates download and install right here."
+                        text = when {
+                            !githubConfigured ->
+                                "Update source is locked and managed by admin. Once configured, updates download and install right here."
+                            state.isTestingMode ->
+                                "Checks Testing pre-releases only. Live Google Sheets are blocked while testing."
+                            else ->
+                                "Live Mode (${state.settings.installedLiveTag}) only checks promoted Live releases. Switch to Testing Mode above to test pre-release builds."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (state.settings.updateChannel == UpdateChannel.TESTING && state.settings.installedTestingTag.isNotBlank()) {
+                    if (state.isTestingMode && state.settings.installedTestingTag.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = "Installed Testing build: ${state.settings.installedTestingTag}",
@@ -423,31 +431,27 @@ fun SettingsScreen(
                             color = SmashingPurple
                         )
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        UpdateChannel.entries.forEach { ch ->
-                            val selected = state.settings.updateChannel == ch
-                            val chipBg = if (ch == UpdateChannel.LIVE) SmashingGreen else SmashingPurple
-                            FilterChip(
-                                selected = selected,
-                                onClick = { viewModel.setUpdateChannel(ch) },
-                                label = {
-                                    Text(
-                                        text = if (ch == UpdateChannel.LIVE) "Live" else "Testing",
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = chipBg,
-                                    selectedLabelColor = PureWhite
-                                ),
-                                modifier = Modifier.testTag("channel_${ch.id.lowercase()}")
+                    if (!state.isTestingMode && state.settings.installedTestingTag.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = SmashingAmberSoft,
+                            border = BorderStroke(1.dp, SmashingAmber),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("testing_build_installed_warning")
+                        ) {
+                            Text(
+                                text = "This phone has Testing build ${state.settings.installedTestingTag} installed. Keep your shop's Live counter phone on promoted Live releases until testing finishes.",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = SmashingAmberInk,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+                    val modeChannel = if (state.isTestingMode) UpdateChannel.TESTING else UpdateChannel.LIVE
                     val checking = state.updateCheckState is UpdateCheckState.Checking
                     Button(
                         onClick = {
@@ -455,7 +459,7 @@ fun SettingsScreen(
                                 viewModel.saveAndCheckGitHubUpdate(
                                     state.settings.githubRepo,
                                     state.settings.githubToken,
-                                    state.settings.updateChannel
+                                    modeChannel
                                 )
                             } else {
                                 onShowMessage("GitHub release source not locked in AppConfig yet.")
@@ -463,7 +467,10 @@ fun SettingsScreen(
                         },
                         enabled = !checking,
                         shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = SmashingBlue, contentColor = PureWhite),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (state.isTestingMode) SmashingPurple else SmashingBlue,
+                            contentColor = PureWhite
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)
@@ -476,7 +483,10 @@ fun SettingsScreen(
                         } else {
                             Icon(Icons.Rounded.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Check ${if (state.settings.updateChannel == UpdateChannel.LIVE) "Live" else "Testing"} Updates", fontWeight = FontWeight.Bold)
+                            Text(
+                                "Check ${if (state.isTestingMode) "Testing" else "Live"} Updates",
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
 
@@ -546,14 +556,29 @@ fun SettingsScreen(
                                             }
                                         }
                                         else -> {
+                                            val isTestingRel = rel.isPrerelease || state.isTestingMode
                                             Button(
-                                                onClick = { viewModel.downloadAndInstallRelease(rel) },
-                                                colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
-                                                modifier = Modifier.fillMaxWidth()
+                                                onClick = {
+                                                    if (isTestingRel) {
+                                                        pendingTestingRelease = rel
+                                                    } else {
+                                                        viewModel.downloadAndInstallRelease(rel)
+                                                    }
+                                                },
+                                                colors = ButtonDefaults.buttonColors(
+                                                    containerColor = if (isTestingRel) SmashingPurple else SmashingAmber,
+                                                    contentColor = if (isTestingRel) PureWhite else SmashingAmberInk
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("download_install_update_button")
                                             ) {
                                                 Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
                                                 Spacer(modifier = Modifier.width(6.dp))
-                                                Text("Download & Install", fontWeight = FontWeight.Bold)
+                                                Text(
+                                                    if (isTestingRel) "Download Testing Build" else "Download & Install",
+                                                    fontWeight = FontWeight.Bold
+                                                )
                                             }
                                         }
                                     }
@@ -740,6 +765,37 @@ fun SettingsScreen(
                 }
             )
         }
+    }
+
+    if (pendingTestingRelease != null) {
+        val targetRel = pendingTestingRelease!!
+        AlertDialog(
+            onDismissRequest = { pendingTestingRelease = null },
+            title = { Text("Install Testing Build on This Phone?") },
+            text = {
+                Text(
+                    "Because Live and Testing share one app, installing ${targetRel.tagName} replaces the app code on this phone (your Live Google Sheet data stays safe).\n\nInstall this only on your test phone—keep the shop's Live counter phone on Live Mode until you promote this build on GitHub.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = SmashingPurple, contentColor = PureWhite),
+                    onClick = {
+                        pendingTestingRelease = null
+                        viewModel.downloadAndInstallRelease(targetRel)
+                    },
+                    modifier = Modifier.testTag("confirm_install_testing_build")
+                ) {
+                    Text("Install on This Phone", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingTestingRelease = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

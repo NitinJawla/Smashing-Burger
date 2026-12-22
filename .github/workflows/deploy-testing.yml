@@ -92,6 +92,6 @@ jobs:
             - Commit: `${{ github.sha }}`
             - Commit message: ${{ github.event.head_commit.message }}
 
-            1. Test this build via **Smashing Burger → Setup → App Updates** (channel: **Testing**).
+            1. On your **test phone**, switch to **Testing Mode** (`Setup → Workspace Mode`), then tap **Check Testing Updates**. Live phones staying in **Live Mode** will NOT see this update.
             2. Once verified, go to **Actions → Promote Testing to Live → Run workflow** to release this exact APK to Live without rebuilding.
           files: SmashingBurger-${{ steps.meta.outputs.tag }}.apk
