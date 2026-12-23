@@ -119,9 +119,19 @@ fun PrinterSettingsCard(
                     Text("Thermal Printer", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                 }
                 StatusPill(
-                    text = if (settings.hasPrinter) "PAIRED" else "NOT SET",
-                    backgroundColor = if (settings.hasPrinter) SmashingGreenSoft else SmashingOrangeSoft,
-                    contentColor = if (settings.hasPrinter) SmashingGreen else SmashingOrange
+                    text = when {
+                        !settings.hasPrinter -> "NOT SET"
+                        settings.printerEnabled -> "ACTIVE"
+                        else -> "OFF"
+                    },
+                    backgroundColor = when {
+                        settings.isPrinterActive -> SmashingGreenSoft
+                        else -> SmashingOrangeSoft
+                    },
+                    contentColor = when {
+                        settings.isPrinterActive -> SmashingGreen
+                        else -> SmashingOrange
+                    }
                 )
             }
 
@@ -137,6 +147,19 @@ fun PrinterSettingsCard(
             )
 
             Spacer(modifier = Modifier.height(10.dp))
+            PrinterToggleRow(
+                title = "Use printer",
+                subtitle = if (settings.printerEnabled) {
+                    "Shows Print Bill & Print KOT buttons on POS and Orders"
+                } else {
+                    "Off • Print buttons hidden until you turn this back on"
+                },
+                checked = settings.printerEnabled,
+                onCheckedChange = { viewModel.savePrinterEnabled(it) },
+                testTag = "setting_toggle_printer_enabled"
+            )
+
+            Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -156,7 +179,7 @@ fun PrinterSettingsCard(
                 }
                 OutlinedButton(
                     onClick = { viewModel.printTestSlip() },
-                    enabled = settings.hasPrinter && !state.isPrinting,
+                    enabled = settings.isPrinterActive && !state.isPrinting,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .height(48.dp)
@@ -204,18 +227,21 @@ fun PrinterSettingsCard(
                 title = "Auto-Cutter after print",
                 subtitle = "Sends partial cut command (GS V 66 3)",
                 checked = settings.autoCutEnabled,
+                enabled = settings.printerEnabled,
                 onCheckedChange = { viewModel.saveAutoCutEnabled(it) }
             )
             PrinterToggleRow(
                 title = "Auto-print Customer Bill on submit",
                 subtitle = "Prints GST bill right after placing an order",
                 checked = settings.printBillOnSubmit,
+                enabled = settings.printerEnabled,
                 onCheckedChange = { viewModel.savePrintBillOnSubmit(it) }
             )
             PrinterToggleRow(
                 title = "Auto-print KOT on submit",
                 subtitle = "Prints Kitchen Order Ticket automatically",
                 checked = settings.printKotOnSubmit,
+                enabled = settings.printerEnabled,
                 onCheckedChange = { viewModel.savePrintKotOnSubmit(it) }
             )
         }
@@ -293,7 +319,9 @@ private fun PrinterToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    enabled: Boolean = true,
+    testTag: String? = null
 ) {
     Row(
         modifier = Modifier
@@ -302,10 +330,19 @@ private fun PrinterToggleRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            enabled = enabled,
+            onCheckedChange = onCheckedChange,
+            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier
+        )
     }
 }

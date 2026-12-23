@@ -296,6 +296,7 @@ class OrderPaymentFlowRobolectricTest {
         settingsStore.savePrintBillOnSubmit(true)
         settingsStore.savePrintKotOnSubmit(true)
         settingsStore.saveGstInclusive(false)
+        settingsStore.savePrinterEnabled(false)
 
         val s = settingsStore.settingsFlow.first()
         assertEquals(false, s.showPaymentOptions)
@@ -304,5 +305,29 @@ class OrderPaymentFlowRobolectricTest {
         assertEquals(true, s.printBillOnSubmit)
         assertEquals(true, s.printKotOnSubmit)
         assertEquals(false, s.gstInclusive)
+        assertEquals(false, s.printerEnabled)
+    }
+
+    @Test
+    fun printerEnabled_gatesIsPrinterActiveEvenWhenPaired() = runTest {
+        settingsStore.savePrinterSettings(
+            name = "Posiflow KP307",
+            mac = "00:11:22:33:44:55",
+            paperWidthChars = 48,
+            autoCut = true,
+            autoPrintBill = true,
+            autoPrintKot = false
+        )
+        settingsStore.savePrinterEnabled(false)
+        val off = settingsStore.settingsFlow.first()
+        assertEquals(true, off.hasPrinter)
+        assertEquals(false, off.printerEnabled)
+        assertEquals(false, off.isPrinterActive)
+
+        settingsStore.savePrinterEnabled(true)
+        val on = settingsStore.settingsFlow.first()
+        assertEquals(true, on.hasPrinter)
+        assertEquals(true, on.printerEnabled)
+        assertEquals(true, on.isPrinterActive)
     }
 }

@@ -518,7 +518,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isSubmitting.value = false
             }
 
-            if (savedOrder != null && cfg.hasPrinter && (printKot || printBill)) {
+            if (savedOrder != null && cfg.isPrinterActive && (printKot || printBill)) {
                 _isPrinting.value = true
                 try {
                     if (printKot) {
@@ -1088,10 +1088,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { activeRepo.savePrintKotOnSubmit(enabled) }
     }
 
+    fun savePrinterEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            activeRepo.savePrinterEnabled(enabled)
+            _toasts.tryEmit(
+                if (enabled) "Printer enabled • Print buttons shown"
+                else "Printer turned off • Print buttons hidden"
+            )
+        }
+    }
+
     fun printTestSlip() {
         val cfg = uiState.value.settings
-        if (!cfg.hasPrinter) {
-            _toasts.tryEmit("Select your paired Posiflow printer first.")
+        if (!cfg.isPrinterActive) {
+            _toasts.tryEmit(
+                if (!cfg.hasPrinter) "Select your paired Posiflow printer first."
+                else "Printer is turned off. Enable 'Use printer' above to print."
+            )
             return
         }
         viewModelScope.launch {
@@ -1113,8 +1126,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun printOrderBill(order: SalesOrderEntity) {
         val cfg = uiState.value.settings
-        if (!cfg.hasPrinter) {
-            _toasts.tryEmit("No printer paired. Open Setup → Thermal Printer.")
+        if (!cfg.isPrinterActive) {
+            _toasts.tryEmit(
+                if (!cfg.hasPrinter) "No printer paired. Open Setup → Thermal Printer."
+                else "Printer is turned off. Enable it in Setup → Thermal Printer."
+            )
             return
         }
         viewModelScope.launch {
@@ -1138,8 +1154,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun printOrderKot(order: SalesOrderEntity) {
         val cfg = uiState.value.settings
-        if (!cfg.hasPrinter) {
-            _toasts.tryEmit("No printer paired. Open Setup → Thermal Printer.")
+        if (!cfg.isPrinterActive) {
+            _toasts.tryEmit(
+                if (!cfg.hasPrinter) "No printer paired. Open Setup → Thermal Printer."
+                else "Printer is turned off. Enable it in Setup → Thermal Printer."
+            )
             return
         }
         viewModelScope.launch {

@@ -719,6 +719,7 @@ class SmashingRepository(
     suspend fun saveAutoCutEnabled(enabled: Boolean) = settingsStore.saveAutoCutEnabled(enabled)
     suspend fun savePrintBillOnSubmit(enabled: Boolean) = settingsStore.savePrintBillOnSubmit(enabled)
     suspend fun savePrintKotOnSubmit(enabled: Boolean) = settingsStore.savePrintKotOnSubmit(enabled)
+    suspend fun savePrinterEnabled(enabled: Boolean) = settingsStore.savePrinterEnabled(enabled)
     suspend fun saveLabourBudget(amount: Double) = settingsStore.saveLabourBudget(amount)
     suspend fun savePrinterSettings(
         name: String,

@@ -289,7 +289,7 @@ fun OrdersQueueView(
                 items(filtered, key = { it.orderId }) { order ->
                     OrderTicketCard(
                         order = order,
-                        hasPrinter = state.settings.hasPrinter,
+                        hasPrinter = state.settings.isPrinterActive,
                         hasUndoState = undoHistory.containsKey(order.orderId),
                         onMarkServedNow = { viewModel.markOrderServedImmediately(order) },
                         onSetPaymentMode = { mode -> viewModel.setOrderPaymentMode(order, mode) },

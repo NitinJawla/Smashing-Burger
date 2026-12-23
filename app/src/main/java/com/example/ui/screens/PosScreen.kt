@@ -743,7 +743,7 @@ private fun CheckoutBottomSheetContent(
             Text(formatInr(state.cartGross, true), style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
         }
 
-        if (state.settings.hasPrinter) {
+        if (state.settings.isPrinterActive) {
             Spacer(modifier = Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
