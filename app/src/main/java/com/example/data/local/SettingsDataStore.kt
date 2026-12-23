@@ -38,7 +38,9 @@ data class AppSettings(
     val paperWidthChars: Int = 48,
     val autoCutEnabled: Boolean = true,
     val printBillOnSubmit: Boolean = false,
-    val printKotOnSubmit: Boolean = false
+    val printKotOnSubmit: Boolean = false,
+    val showPaymentOptions: Boolean = true,
+    val showMarkServedStep: Boolean = true
 ) {
     val hasPrinter: Boolean get() = printerMac.isNotBlank()
 }
@@ -67,6 +69,8 @@ class SettingsDataStore(private val context: Context) {
         val AUTO_CUT_ENABLED = booleanPreferencesKey("auto_cut_enabled")
         val PRINT_BILL_ON_SUBMIT = booleanPreferencesKey("print_bill_on_submit")
         val PRINT_KOT_ON_SUBMIT = booleanPreferencesKey("print_kot_on_submit")
+        val SHOW_PAYMENT_OPTIONS = booleanPreferencesKey("show_payment_options")
+        val SHOW_MARK_SERVED_STEP = booleanPreferencesKey("show_mark_served_step")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -108,7 +112,9 @@ class SettingsDataStore(private val context: Context) {
             paperWidthChars = prefs[Keys.PAPER_WIDTH_CHARS]?.toIntOrNull()?.takeIf { it == 32 || it == 48 } ?: 48,
             autoCutEnabled = prefs[Keys.AUTO_CUT_ENABLED] ?: true,
             printBillOnSubmit = prefs[Keys.PRINT_BILL_ON_SUBMIT] ?: false,
-            printKotOnSubmit = prefs[Keys.PRINT_KOT_ON_SUBMIT] ?: false
+            printKotOnSubmit = prefs[Keys.PRINT_KOT_ON_SUBMIT] ?: false,
+            showPaymentOptions = prefs[Keys.SHOW_PAYMENT_OPTIONS] ?: true,
+            showMarkServedStep = prefs[Keys.SHOW_MARK_SERVED_STEP] ?: true
         )
     }
 
@@ -117,6 +123,30 @@ class SettingsDataStore(private val context: Context) {
             it[Keys.GST_INCLUSIVE] = inclusive
             it[Keys.GST_RATE] = ratePercent.coerceIn(0.0, 28.0)
         }
+    }
+
+    suspend fun saveGstInclusive(inclusive: Boolean) {
+        context.dataStore.edit { it[Keys.GST_INCLUSIVE] = inclusive }
+    }
+
+    suspend fun saveShowPaymentOptions(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_PAYMENT_OPTIONS] = enabled }
+    }
+
+    suspend fun saveShowMarkServedStep(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_MARK_SERVED_STEP] = enabled }
+    }
+
+    suspend fun saveAutoCutEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_CUT_ENABLED] = enabled }
+    }
+
+    suspend fun savePrintBillOnSubmit(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PRINT_BILL_ON_SUBMIT] = enabled }
+    }
+
+    suspend fun savePrintKotOnSubmit(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.PRINT_KOT_ON_SUBMIT] = enabled }
     }
 
     suspend fun saveLabourBudget(amount: Double) {

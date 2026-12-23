@@ -30,9 +30,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Payments
 import androidx.compose.material.icons.rounded.Print
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Star
@@ -73,6 +76,8 @@ import com.example.ui.components.StatusPill
 import com.example.ui.components.formatInr
 import com.example.ui.theme.SmashingAmber
 import com.example.ui.theme.SmashingAmberInk
+import com.example.ui.theme.SmashingBlue
+import com.example.ui.theme.SmashingBlueSoft
 import com.example.ui.theme.SmashingCharcoal
 import com.example.ui.theme.SmashingGoldOnDark
 import com.example.ui.theme.SmashingGreen
@@ -529,6 +534,13 @@ private fun CheckoutBottomSheetContent(
     viewModel: MainViewModel,
     onClose: () -> Unit
 ) {
+    val askPaymentType = state.settings.showPaymentOptions
+    val defaultPaymentMode = if (askPaymentType) {
+        SmashingRepository.PAYMENT_MODE_UNPAID
+    } else {
+        SmashingRepository.PAYMENT_MODE_CASH
+    }
+    var paymentMode by remember(askPaymentType) { mutableStateOf(defaultPaymentMode) }
     var customerName by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
     var printBill by remember(state.settings.printBillOnSubmit) { mutableStateOf(state.settings.printBillOnSubmit) }
@@ -631,12 +643,68 @@ private fun CheckoutBottomSheetContent(
         }
 
         Spacer(modifier = Modifier.height(10.dp))
-        Text(
-            text = "Payment (UPI or Cash) is selected when marking the order Served.",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag("checkout_deferred_payment_hint")
-        )
+        if (askPaymentType) {
+            Text(
+                text = "Payment Mode",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                items(
+                    listOf(
+                        Triple(SmashingRepository.PAYMENT_MODE_UNPAID, Icons.Rounded.Schedule, "checkout_pay_unpaid"),
+                        Triple(SmashingRepository.PAYMENT_MODE_UPI, Icons.Rounded.QrCode2, "checkout_pay_upi"),
+                        Triple(SmashingRepository.PAYMENT_MODE_CASH, Icons.Rounded.Payments, "checkout_pay_cash")
+                    )
+                ) { (mode, icon, tag) ->
+                    val selected = paymentMode == mode
+                    val selectedBg = when (mode) {
+                        SmashingRepository.PAYMENT_MODE_UPI -> SmashingBlueSoft
+                        SmashingRepository.PAYMENT_MODE_CASH -> SmashingGreenSoft
+                        else -> SmashingCharcoal
+                    }
+                    val selectedFg = when (mode) {
+                        SmashingRepository.PAYMENT_MODE_UPI -> SmashingBlue
+                        SmashingRepository.PAYMENT_MODE_CASH -> SmashingGreen
+                        else -> SmashingGoldOnDark
+                    }
+                    FilterChip(
+                        selected = selected,
+                        onClick = { paymentMode = mode },
+                        label = { Text(mode, fontWeight = FontWeight.Bold) },
+                        leadingIcon = {
+                            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = selectedBg,
+                            selectedLabelColor = selectedFg,
+                            selectedLeadingIconColor = selectedFg
+                        ),
+                        modifier = Modifier.testTag(tag)
+                    )
+                }
+            }
+        } else {
+            Text(
+                text = "Payment mode: Cash (default from Settings)",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = SmashingGreen,
+                modifier = Modifier.testTag("checkout_default_cash_hint")
+            )
+        }
+        if (!state.settings.showMarkServedStep) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Status: Marked Served automatically on submit",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = SmashingGreen,
+                modifier = Modifier.testTag("checkout_auto_served_hint")
+            )
+        }
 
         Spacer(modifier = Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -709,7 +777,7 @@ private fun CheckoutBottomSheetContent(
         Button(
             onClick = {
                 viewModel.submitOrder(
-                    paymentMode = SmashingRepository.PAYMENT_MODE_UNPAID,
+                    paymentMode = if (askPaymentType) paymentMode else SmashingRepository.PAYMENT_MODE_CASH,
                     customerName = customerName,
                     note = note,
                     printBill = printBill,

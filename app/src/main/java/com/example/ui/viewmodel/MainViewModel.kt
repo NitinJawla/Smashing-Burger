@@ -55,6 +55,18 @@ enum class AppMode(val label: String) {
     TESTING("Testing")
 }
 
+data class OrderStateSnapshot(
+    val orderStatus: String,
+    val paymentMode: String
+)
+
+data class UndoableOrderToast(
+    val message: String,
+    val order: SalesOrderEntity,
+    val previousStatus: String,
+    val previousPaymentMode: String
+)
+
 data class BestSellerStat(
     val name: String,
     val qty: Int,
@@ -181,6 +193,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _toasts = MutableSharedFlow<String>(extraBufferCapacity = 10)
     val toasts: SharedFlow<String> = _toasts.asSharedFlow()
+
+    private val _undoableOrderToasts = MutableSharedFlow<UndoableOrderToast>(extraBufferCapacity = 10)
+    val undoableOrderToasts: SharedFlow<UndoableOrderToast> = _undoableOrderToasts.asSharedFlow()
+
+    private val _orderUndoHistory = MutableStateFlow<Map<String, OrderStateSnapshot>>(emptyMap())
+    val orderUndoHistory: StateFlow<Map<String, OrderStateSnapshot>> = _orderUndoHistory.asStateFlow()
 
     private var backgroundSyncJob: Job? = null
     private var multiDevicePollJob: Job? = null
@@ -476,13 +494,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (lines.isEmpty() || _isSubmitting.value) return
         val repo = activeRepo
         val cfg = uiState.value.settings
+        val resolvedPaymentMode = if (cfg.showPaymentOptions) {
+            paymentMode.trim().ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+        } else {
+            SmashingRepository.PAYMENT_MODE_CASH
+        }
+        val resolvedStatus = if (cfg.showMarkServedStep) "PENDING" else "SERVED"
         viewModelScope.launch {
             _isSubmitting.value = true
             val savedOrder = try {
-                val order = repo.submitOrder(lines, paymentMode, customerName, note)
+                val order = repo.submitOrder(lines, resolvedPaymentMode, customerName, note, resolvedStatus)
                 _cart.value = emptyList()
                 val noteTail = if (repo.isTestingMode) "Testing Sandbox" else "Syncing in background"
-                _toasts.tryEmit("Order ₹${order.grossAmount.toInt()} saved • $noteTail")
+                val statusLabel = if (resolvedStatus == "SERVED") "served • $resolvedPaymentMode" else "saved • $resolvedPaymentMode"
+                _toasts.tryEmit("Order ₹${order.grossAmount.toInt()} $statusLabel • $noteTail")
                 onComplete()
                 if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
                 order
@@ -518,22 +543,150 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return activeRepo.parseCartLinesFromOrder(order, menuItems)
     }
 
+    private fun recordOrderUndo(orderId: String, status: String, paymentMode: String) {
+        _orderUndoHistory.value = _orderUndoHistory.value + (
+            orderId to OrderStateSnapshot(
+                orderStatus = status,
+                paymentMode = paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+            )
+        )
+    }
+
+    private fun clearOrderUndo(orderId: String) {
+        if (_orderUndoHistory.value.containsKey(orderId)) {
+            _orderUndoHistory.value = _orderUndoHistory.value - orderId
+        }
+    }
+
+    private fun isServedAndPaid(status: String, paymentMode: String): Boolean {
+        val cleanPay = paymentMode.trim().ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+        return status.equals("SERVED", ignoreCase = true) &&
+            !cleanPay.equals(SmashingRepository.PAYMENT_MODE_UNPAID, ignoreCase = true)
+    }
+
+    private fun emitOrderChangeToast(
+        message: String,
+        order: SalesOrderEntity,
+        nextStatus: String,
+        nextPaymentMode: String,
+        prevStatus: String,
+        prevPaymentMode: String
+    ) {
+        if (isServedAndPaid(nextStatus, nextPaymentMode)) {
+            clearOrderUndo(order.orderId)
+            _toasts.tryEmit(message)
+        } else {
+            recordOrderUndo(order.orderId, prevStatus, prevPaymentMode)
+            _undoableOrderToasts.tryEmit(
+                UndoableOrderToast(
+                    message = message,
+                    order = order,
+                    previousStatus = prevStatus,
+                    previousPaymentMode = prevPaymentMode
+                )
+            )
+        }
+    }
+
     fun toggleOrderStatus(order: SalesOrderEntity) {
         val repo = activeRepo
+        val prevStatus = order.orderStatus
+        val prevPayment = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
         viewModelScope.launch {
             val next = repo.toggleOrderStatus(order)
             val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
-            _toasts.tryEmit("Order ${order.orderId} marked $next$tail")
+            emitOrderChangeToast(
+                message = "Order ${order.orderId} marked $next$tail",
+                order = order,
+                nextStatus = next,
+                nextPaymentMode = prevPayment,
+                prevStatus = prevStatus,
+                prevPaymentMode = prevPayment
+            )
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+        }
+    }
+
+    fun markOrderServedImmediately(order: SalesOrderEntity) {
+        val repo = activeRepo
+        val prevStatus = order.orderStatus
+        val prevPayment = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+        viewModelScope.launch {
+            repo.updateOrderState(order, "SERVED", prevPayment)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+            val paySuffix = if (prevPayment.equals(SmashingRepository.PAYMENT_MODE_UNPAID, ignoreCase = true)) {
+                " • Select UPI or Cash"
+            } else {
+                " • $prevPayment"
+            }
+            emitOrderChangeToast(
+                message = "Order ${order.orderId} marked SERVED$paySuffix$tail",
+                order = order,
+                nextStatus = "SERVED",
+                nextPaymentMode = prevPayment,
+                prevStatus = prevStatus,
+                prevPaymentMode = prevPayment
+            )
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+        }
+    }
+
+    fun setOrderPaymentMode(order: SalesOrderEntity, paymentMode: String) {
+        val repo = activeRepo
+        val prevStatus = order.orderStatus
+        val prevPayment = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+        viewModelScope.launch {
+            val (_, savedMode) = repo.updateOrderState(order, prevStatus, paymentMode)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+            emitOrderChangeToast(
+                message = "Order ${order.orderId} paid via $savedMode$tail",
+                order = order,
+                nextStatus = prevStatus,
+                nextPaymentMode = savedMode,
+                prevStatus = prevStatus,
+                prevPaymentMode = prevPayment
+            )
             if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 
     fun markOrderServed(order: SalesOrderEntity, paymentMode: String) {
         val repo = activeRepo
+        val prevStatus = order.orderStatus
+        val prevPayment = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
         viewModelScope.launch {
             val mode = repo.markOrderServed(order, paymentMode)
             val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
-            _toasts.tryEmit("Order ${order.orderId} served • Paid via $mode$tail")
+            emitOrderChangeToast(
+                message = "Order ${order.orderId} served • Paid via $mode$tail",
+                order = order,
+                nextStatus = "SERVED",
+                nextPaymentMode = mode,
+                prevStatus = prevStatus,
+                prevPaymentMode = prevPayment
+            )
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+        }
+    }
+
+    fun undoOrderChange(order: SalesOrderEntity) {
+        val snapshot = _orderUndoHistory.value[order.orderId]
+        if (snapshot != null) {
+            restoreOrderState(order, snapshot.orderStatus, snapshot.paymentMode)
+        } else {
+            val targetStatus = if (order.orderStatus == "SERVED") "PENDING" else "SERVED"
+            val currentPay = order.paymentMode.ifBlank { SmashingRepository.PAYMENT_MODE_UNPAID }
+            restoreOrderState(order, targetStatus, currentPay)
+        }
+    }
+
+    fun restoreOrderState(order: SalesOrderEntity, status: String, paymentMode: String) {
+        val repo = activeRepo
+        viewModelScope.launch {
+            val (restoredStatus, restoredPay) = repo.updateOrderState(order, status, paymentMode)
+            clearOrderUndo(order.orderId)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+            _toasts.tryEmit("Restored ${order.orderId} to $restoredStatus • $restoredPay$tail")
             if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
@@ -875,6 +1028,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun saveGstInclusive(inclusive: Boolean) {
+        viewModelScope.launch {
+            activeRepo.saveGstInclusive(inclusive)
+        }
+    }
+
+    fun saveShowPaymentOptions(enabled: Boolean) {
+        viewModelScope.launch {
+            activeRepo.saveShowPaymentOptions(enabled)
+            _toasts.tryEmit(
+                if (enabled) "Payment type options enabled"
+                else "Payment type hidden • Defaulting new orders to Cash"
+            )
+        }
+    }
+
+    fun saveShowMarkServedStep(enabled: Boolean) {
+        viewModelScope.launch {
+            activeRepo.saveShowMarkServedStep(enabled)
+            _toasts.tryEmit(
+                if (enabled) "Mark Served step enabled"
+                else "New orders will be marked Served automatically"
+            )
+        }
+    }
+
     fun saveLabourBudget(amount: Double) {
         viewModelScope.launch {
             activeRepo.saveLabourBudget(amount)
@@ -895,6 +1074,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             activeRepo.savePrinterSettings(name, mac, paperWidthChars, autoCut, autoPrintBill, autoPrintKot)
         }
+    }
+
+    fun saveAutoCutEnabled(enabled: Boolean) {
+        viewModelScope.launch { activeRepo.saveAutoCutEnabled(enabled) }
+    }
+
+    fun savePrintBillOnSubmit(enabled: Boolean) {
+        viewModelScope.launch { activeRepo.savePrintBillOnSubmit(enabled) }
+    }
+
+    fun savePrintKotOnSubmit(enabled: Boolean) {
+        viewModelScope.launch { activeRepo.savePrintKotOnSubmit(enabled) }
     }
 
     fun printTestSlip() {

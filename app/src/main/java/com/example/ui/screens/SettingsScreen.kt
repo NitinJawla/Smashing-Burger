@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Storefront
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -107,7 +108,9 @@ fun SettingsScreen(
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var labourInput by remember { mutableStateOf(state.settings.monthlyLabourBudget.toInt().toString()) }
+    var labourInput by remember(state.settings.monthlyLabourBudget) {
+        mutableStateOf(state.settings.monthlyLabourBudget.toInt().toString())
+    }
     var showMenuEditor by remember { mutableStateOf(false) }
     var editingMenuItem by remember { mutableStateOf<MenuItemEntity?>(null) }
     var addingMenuItem by remember { mutableStateOf(false) }
@@ -178,6 +181,120 @@ fun SettingsScreen(
                         Text(
                             text = if (state.isTestingMode) "Switch to Live App" else "Switch to Testing Version",
                             fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+        }
+
+        // --- Order Workflow Toggles (Persisted across app restarts) ---
+        item {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Order Workflow", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        StatusPill(
+                            text = "SAVED",
+                            backgroundColor = SmashingGreenSoft,
+                            contentColor = SmashingGreen
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Choices below stay saved automatically every time you open the app.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Payment type options",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (state.settings.showPaymentOptions) {
+                                    "Choose Unpaid, UPI, or Cash on checkout."
+                                } else {
+                                    "Off • New orders default to Cash automatically."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.showPaymentOptions,
+                            onCheckedChange = { viewModel.saveShowPaymentOptions(it) },
+                            modifier = Modifier.testTag("setting_toggle_payment_options")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Mark Served step",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = if (state.settings.showMarkServedStep) {
+                                    "New orders start Pending until you tap Mark Served."
+                                } else {
+                                    "Off • New orders are marked Served automatically."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.settings.showMarkServedStep,
+                            onCheckedChange = { viewModel.saveShowMarkServedStep(it) },
+                            modifier = Modifier.testTag("setting_toggle_mark_served")
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val paySummary = if (state.settings.showPaymentOptions) "Choose Unpaid / UPI / Cash" else "Auto Cash"
+                        val statusSummary = if (state.settings.showMarkServedStep) "PENDING" else "Auto SERVED"
+                        Text(
+                            text = "New orders: $statusSummary • $paySummary",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
                 }
@@ -626,7 +743,8 @@ fun SettingsScreen(
                         }
                         Switch(
                             checked = state.settings.gstInclusive,
-                            onCheckedChange = { viewModel.saveGstSettings(it, state.settings.gstRatePercent) }
+                            onCheckedChange = { viewModel.saveGstInclusive(it) },
+                            modifier = Modifier.testTag("setting_toggle_gst_inclusive")
                         )
                     }
                     Spacer(modifier = Modifier.height(10.dp))

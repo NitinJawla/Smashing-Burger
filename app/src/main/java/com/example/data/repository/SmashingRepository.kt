@@ -179,9 +179,10 @@ class SmashingRepository(
 
     suspend fun submitOrder(
         cartLines: List<CartLine>,
-        paymentMode: String = PAYMENT_MODE_UNPAID,
+        paymentMode: String = "",
         customerName: String,
-        note: String
+        note: String,
+        orderStatus: String? = null
     ): SalesOrderEntity {
         val cfg = settingsStore.settingsFlow.first()
         val now = System.currentTimeMillis()
@@ -191,6 +192,14 @@ class SmashingRepository(
         val orderId = "$prefix-${SimpleDateFormat("yyMMdd-HHmmss", Locale.US).format(Date(now))}-${UUID.randomUUID().toString().take(3).uppercase()}"
 
         val totals = computeOrderTotals(cartLines, cfg.gstInclusive, cfg.gstRatePercent)
+        val effectivePaymentMode = paymentMode.trim().ifBlank {
+            if (cfg.showPaymentOptions) PAYMENT_MODE_UNPAID else PAYMENT_MODE_CASH
+        }
+        val effectiveStatus = if (orderStatus != null) {
+            if (orderStatus.equals("SERVED", ignoreCase = true)) "SERVED" else "PENDING"
+        } else {
+            if (cfg.showMarkServedStep) "PENDING" else "SERVED"
+        }
 
         val order = SalesOrderEntity(
             orderId = orderId,
@@ -205,10 +214,10 @@ class SmashingRepository(
             netRevenue = totals.netRevenue,
             totalCogs = totals.totalCogs,
             netProfit = totals.netProfit,
-            paymentMode = paymentMode.trim().ifBlank { PAYMENT_MODE_UNPAID },
+            paymentMode = effectivePaymentMode,
             customerName = customerName.trim(),
             note = note.trim(),
-            orderStatus = "PENDING",
+            orderStatus = effectiveStatus,
             syncStatus = if (isTestingMode) "SANDBOX" else "PENDING"
         )
 
@@ -245,13 +254,18 @@ class SmashingRepository(
         return nextStatus
     }
 
-    suspend fun markOrderServed(order: SalesOrderEntity, paymentMode: String): String {
-        val cleanPaymentMode = paymentMode.trim().ifBlank { PAYMENT_MODE_UPI }
-        dao.updateOrderServedWithPayment(order.orderId, "SERVED", cleanPaymentMode)
+    suspend fun updateOrderState(
+        order: SalesOrderEntity,
+        orderStatus: String,
+        paymentMode: String
+    ): Pair<String, String> {
+        val cleanStatus = if (orderStatus.equals("SERVED", ignoreCase = true)) "SERVED" else "PENDING"
+        val cleanPaymentMode = paymentMode.trim().ifBlank { PAYMENT_MODE_UNPAID }
+        dao.updateOrderServedWithPayment(order.orderId, cleanStatus, cleanPaymentMode)
 
         if (isTestingMode) {
             dao.updateSalesSyncStatus(order.orderId, "SANDBOX")
-            return cleanPaymentMode
+            return cleanStatus to cleanPaymentMode
         }
 
         // Queue full order upsert so existing Apps Script update_order updates BOTH
@@ -262,7 +276,12 @@ class SmashingRepository(
             monthKey = order.monthKey,
             replaceTypes = listOf(OP_ORDER_UPSERT, OP_ORDER_STATUS)
         )
-        return cleanPaymentMode
+        return cleanStatus to cleanPaymentMode
+    }
+
+    suspend fun markOrderServed(order: SalesOrderEntity, paymentMode: String): String {
+        val fallback = paymentMode.trim().ifBlank { PAYMENT_MODE_UPI }
+        return updateOrderState(order, "SERVED", fallback).second
     }
 
     suspend fun updateExistingOrder(
@@ -694,6 +713,12 @@ class SmashingRepository(
     }
 
     suspend fun saveGstSettings(inclusive: Boolean, rate: Double) = settingsStore.saveGstSettings(inclusive, rate)
+    suspend fun saveGstInclusive(inclusive: Boolean) = settingsStore.saveGstInclusive(inclusive)
+    suspend fun saveShowPaymentOptions(enabled: Boolean) = settingsStore.saveShowPaymentOptions(enabled)
+    suspend fun saveShowMarkServedStep(enabled: Boolean) = settingsStore.saveShowMarkServedStep(enabled)
+    suspend fun saveAutoCutEnabled(enabled: Boolean) = settingsStore.saveAutoCutEnabled(enabled)
+    suspend fun savePrintBillOnSubmit(enabled: Boolean) = settingsStore.savePrintBillOnSubmit(enabled)
+    suspend fun savePrintKotOnSubmit(enabled: Boolean) = settingsStore.savePrintKotOnSubmit(enabled)
     suspend fun saveLabourBudget(amount: Double) = settingsStore.saveLabourBudget(amount)
     suspend fun savePrinterSettings(
         name: String,

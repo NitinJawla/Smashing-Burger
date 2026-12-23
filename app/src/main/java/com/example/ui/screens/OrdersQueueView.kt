@@ -1,9 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -29,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Payments
@@ -69,6 +64,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.SalesOrderEntity
 import com.example.data.repository.CartLine
 import com.example.data.repository.SmashingRepository
@@ -105,6 +101,7 @@ fun OrdersQueueView(
     var statusFilter by remember { mutableStateOf("All") }
     var orderToEdit by remember { mutableStateOf<SalesOrderEntity?>(null) }
     var orderToDelete by remember { mutableStateOf<SalesOrderEntity?>(null) }
+    val undoHistory by viewModel.orderUndoHistory.collectAsStateWithLifecycle()
 
     val todayIso = remember { viewModel.todayIso() }
     val todayOrders = remember(state.salesOrders, todayIso) {
@@ -293,8 +290,10 @@ fun OrdersQueueView(
                     OrderTicketCard(
                         order = order,
                         hasPrinter = state.settings.hasPrinter,
-                        onMarkServed = { mode -> viewModel.markOrderServed(order, mode) },
-                        onMarkPending = { viewModel.toggleOrderStatus(order) },
+                        hasUndoState = undoHistory.containsKey(order.orderId),
+                        onMarkServedNow = { viewModel.markOrderServedImmediately(order) },
+                        onSetPaymentMode = { mode -> viewModel.setOrderPaymentMode(order, mode) },
+                        onUndo = { viewModel.undoOrderChange(order) },
                         onPrintBill = { viewModel.printOrderBill(order) },
                         onPrintKot = { viewModel.printOrderKot(order) },
                         onEdit = { orderToEdit = order },
@@ -361,15 +360,16 @@ fun OrdersQueueView(
 private fun OrderTicketCard(
     order: SalesOrderEntity,
     hasPrinter: Boolean,
-    onMarkServed: (String) -> Unit,
-    onMarkPending: () -> Unit,
+    hasUndoState: Boolean,
+    onMarkServedNow: () -> Unit,
+    onSetPaymentMode: (String) -> Unit,
+    onUndo: () -> Unit,
     onPrintBill: () -> Unit,
     onPrintKot: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
     val isServed = order.orderStatus == "SERVED"
-    var choosingPayment by remember(order.orderId, isServed) { mutableStateOf(false) }
     val timeLabel = remember(order.timestampMs) {
         SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(order.timestampMs))
     }
@@ -473,126 +473,149 @@ private fun OrderTicketCard(
             }
 
             Spacer(modifier = Modifier.height(10.dp))
-            AnimatedContent(
-                targetState = choosingPayment && !isServed,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "serve_payment_split"
-            ) { showSplitPayment ->
-                if (showSplitPayment) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            // Keep UPI & Cash quick-pay buttons visible whenever the order is Unpaid (Pending or Served).
+            if (isUnpaid) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { onSetPaymentMode(SmashingRepository.PAYMENT_MODE_UPI) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SmashingBlue,
+                            contentColor = PureWhite
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("serve_upi_${order.orderId}")
                     ) {
-                        Button(
-                            onClick = {
-                                choosingPayment = false
-                                onMarkServed(SmashingRepository.PAYMENT_MODE_UPI)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SmashingBlue,
-                                contentColor = PureWhite
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("serve_upi_${order.orderId}")
-                        ) {
-                            Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("UPI", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                        }
-
-                        Button(
-                            onClick = {
-                                choosingPayment = false
-                                onMarkServed(SmashingRepository.PAYMENT_MODE_CASH)
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = SmashingGreen,
-                                contentColor = PureWhite
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("serve_cash_${order.orderId}")
-                        ) {
-                            Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Cash", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
-                        }
-
-                        IconButton(
-                            onClick = { choosingPayment = false },
-                            modifier = Modifier.testTag("cancel_serve_payment_${order.orderId}")
-                        ) {
-                            Icon(
-                                Icons.Rounded.Close,
-                                contentDescription = "Cancel payment selection",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
+                        Icon(Icons.Rounded.QrCode2, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("UPI", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                     }
-                } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+
+                    Button(
+                        onClick = { onSetPaymentMode(SmashingRepository.PAYMENT_MODE_CASH) },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SmashingGreen,
+                            contentColor = PureWhite
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("serve_cash_${order.orderId}")
                     ) {
-                        Button(
-                            onClick = {
-                                if (isServed) onMarkPending() else choosingPayment = true
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isServed) MaterialTheme.colorScheme.surfaceVariant else SmashingGreen,
-                                contentColor = if (isServed) MaterialTheme.colorScheme.onSurface else PureWhite
-                            ),
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("toggle_status_${order.orderId}")
-                        ) {
-                            Icon(
-                                imageVector = if (isServed) Icons.Rounded.Undo else Icons.Rounded.CheckCircle,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isServed) "Mark Pending" else "Mark Served",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-
-                        OutlinedButton(
-                            onClick = onEdit,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            modifier = Modifier
-                                .height(48.dp)
-                                .testTag("edit_order_${order.orderId}")
-                        ) {
-                            Icon(Icons.Rounded.Edit, contentDescription = "Edit order", modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Edit", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
-                        }
-
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.testTag("delete_order_${order.orderId}")
-                        ) {
-                            Icon(
-                                Icons.Rounded.DeleteOutline,
-                                contentDescription = "Cancel and delete order",
-                                tint = SmashingRed
-                            )
-                        }
+                        Icon(Icons.Rounded.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Cash", style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
                     }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (!isServed) {
+                    Button(
+                        onClick = onMarkServedNow,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SmashingGreen,
+                            contentColor = PureWhite
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("toggle_status_${order.orderId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Mark Served",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                } else if (isUnpaid) {
+                    Button(
+                        onClick = onUndo,
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = MaterialTheme.colorScheme.onSurface
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("undo_order_${order.orderId}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Undo,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (hasUndoState) "Undo" else "Mark Pending",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onEdit,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    modifier = (if (isServed && !isUnpaid) Modifier.weight(1f) else Modifier)
+                        .height(48.dp)
+                        .testTag("edit_order_${order.orderId}")
+                ) {
+                    Icon(Icons.Rounded.Edit, contentDescription = "Edit order", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                }
+
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("delete_order_${order.orderId}")
+                ) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "Cancel and delete order",
+                        tint = SmashingRed
+                    )
+                }
+            }
+
+            if (!isServed && hasUndoState) {
+                Spacer(modifier = Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = onUndo,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("undo_order_${order.orderId}")
+                ) {
+                    Icon(Icons.Rounded.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Undo last change",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
                 }
             }
 

@@ -204,34 +204,19 @@ fun PrinterSettingsCard(
                 title = "Auto-Cutter after print",
                 subtitle = "Sends partial cut command (GS V 66 3)",
                 checked = settings.autoCutEnabled,
-                onCheckedChange = {
-                    viewModel.savePrinterSettings(
-                        settings.printerName, settings.printerMac, settings.paperWidthChars,
-                        it, settings.printBillOnSubmit, settings.printKotOnSubmit
-                    )
-                }
+                onCheckedChange = { viewModel.saveAutoCutEnabled(it) }
             )
             PrinterToggleRow(
                 title = "Auto-print Customer Bill on submit",
                 subtitle = "Prints GST bill right after placing an order",
                 checked = settings.printBillOnSubmit,
-                onCheckedChange = {
-                    viewModel.savePrinterSettings(
-                        settings.printerName, settings.printerMac, settings.paperWidthChars,
-                        settings.autoCutEnabled, it, settings.printKotOnSubmit
-                    )
-                }
+                onCheckedChange = { viewModel.savePrintBillOnSubmit(it) }
             )
             PrinterToggleRow(
                 title = "Auto-print KOT on submit",
                 subtitle = "Prints Kitchen Order Ticket automatically",
                 checked = settings.printKotOnSubmit,
-                onCheckedChange = {
-                    viewModel.savePrinterSettings(
-                        settings.printerName, settings.printerMac, settings.paperWidthChars,
-                        settings.autoCutEnabled, settings.printBillOnSubmit, it
-                    )
-                }
+                onCheckedChange = { viewModel.savePrintKotOnSubmit(it) }
             )
         }
     }
