@@ -1,0 +1,83 @@
+name: Promote Testing to Live
+
+on:
+  workflow_dispatch:
+    inputs:
+      testing_tag:
+        description: "Testing release tag to promote (leave blank for latest Testing build)"
+        required: false
+        type: string
+        default: ""
+      live_tag:
+        description: "Live release tag (leave blank for auto v1.0.<run_number>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Promote tested APK to Live release (no rebuild)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TESTING_TAG_INPUT: ${{ inputs.testing_tag }}
+          LIVE_TAG_INPUT: ${{ inputs.live_tag }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+
+          TESTING_TAG="${TESTING_TAG_INPUT:-}"
+          if [ -z "$TESTING_TAG" ]; then
+            TESTING_TAG=$(gh release list --repo "$REPO" --limit 50 \
+              --json tagName,isPrerelease,publishedAt \
+              --jq '[.[] | select(.isPrerelease == true)] | sort_by(.publishedAt) | reverse | .[0].tagName // empty')
+          fi
+
+          if [ -z "$TESTING_TAG" ]; then
+            echo "::error::No Testing pre-release found to promote. Run 'Deploy Testing APK' first."
+            exit 1
+          fi
+
+          LIVE_TAG="${LIVE_TAG_INPUT:-v1.0.${RUN_NUMBER}}"
+
+          if gh release view "$LIVE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            echo "::error::Live release tag '$LIVE_TAG' already exists. Provide a new live_tag."
+            exit 1
+          fi
+
+          echo "Promoting Testing release: $TESTING_TAG -> Live release: $LIVE_TAG"
+
+          mkdir -p promoted_apk
+          gh release download "$TESTING_TAG" \
+            --repo "$REPO" \
+            --pattern "*.apk" \
+            --dir promoted_apk
+
+          SRC_APK=$(find promoted_apk -maxdepth 1 -type f -name "*.apk" | head -n 1)
+          if [ -z "$SRC_APK" ]; then
+            echo "::error::No .apk asset found on Testing release '$TESTING_TAG'."
+            exit 1
+          fi
+
+          DEST_APK="promoted_apk/SmashingBurger-${LIVE_TAG}.apk"
+          cp "$SRC_APK" "$DEST_APK"
+          APK_SHA256=$(sha256sum "$DEST_APK" | awk '{print $1}')
+
+          TESTING_COMMIT=$(gh release view "$TESTING_TAG" --repo "$REPO" --json targetCommitish --jq '.targetCommitish // "unknown"')
+
+          SRC_NAME=$(basename "$SRC_APK")
+          printf '**Live Production Release (Promoted from Testing — Zero Rebuild)**\n- Promoted from: `%s`\n- Source asset: `%s`\n- Target commit: `%s`\n- SHA-256: `%s`\n\nOpen **Smashing Burger → Setup → App Updates** (Live channel) to download & install this verified build.\n' \
+            "$TESTING_TAG" "$SRC_NAME" "$TESTING_COMMIT" "$APK_SHA256" > promoted_notes.md
+
+          gh release create "$LIVE_TAG" "$DEST_APK" \
+            --repo "$REPO" \
+            --latest \
+            --title "Smashing Burger Live ${LIVE_TAG}" \
+            --notes-file promoted_notes.md
+
+          echo "Successfully promoted $TESTING_TAG to Live release $LIVE_TAG (SHA-256: $APK_SHA256)"
