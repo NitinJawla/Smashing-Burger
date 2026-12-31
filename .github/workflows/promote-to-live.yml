@@ -9,7 +9,7 @@ on:
         type: string
         default: ""
       live_tag:
-        description: "Live release tag (leave blank for auto v1.0.<run_number>)"
+        description: "Live release tag (leave blank for auto v1.0.<15+run_number>)"
         required: false
         type: string
         default: ""
@@ -17,9 +17,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: promote-to-live
+  cancel-in-progress: false
+
 jobs:
   promote:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Promote tested APK to Live release (no rebuild)
         env:
@@ -43,7 +48,7 @@ jobs:
             exit 1
           fi
 
-          LIVE_TAG="${LIVE_TAG_INPUT:-v1.0.${RUN_NUMBER}}"
+          LIVE_TAG="${LIVE_TAG_INPUT:-v1.0.$((15 + RUN_NUMBER))}"
 
           if gh release view "$LIVE_TAG" --repo "$REPO" >/dev/null 2>&1; then
             echo "::error::Live release tag '$LIVE_TAG' already exists. Provide a new live_tag."

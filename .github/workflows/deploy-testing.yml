@@ -3,10 +3,16 @@ name: Deploy Testing APK
 on:
   push:
     branches: [main, staging, develop]
+    paths-ignore:
+      - "**.md"
+      - "GoogleAppsScript_Code.gs"
+      - "metadata.json"
+      - ".env.example"
+      - "public/**"
   workflow_dispatch:
     inputs:
       app_version:
-        description: "Live versionName override (leave blank to use versionName from app/build.gradle.kts)"
+        description: "Optional versionName override (leave blank for auto 1.0.<15+run_number>)"
         required: false
         type: string
         default: ""
@@ -15,13 +21,13 @@ permissions:
   contents: write
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: deploy-testing-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
   build-testing:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,20 +38,56 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          if [ -d "$SDK_ROOT/cmdline-tools" ]; then
+            SDKMANAGER=$(find "$SDK_ROOT/cmdline-tools" -name sdkmanager -type f | sort -V | tail -n 1 || true)
+            if [ -n "$SDKMANAGER" ]; then
+              yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+            fi
+          fi
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+
       - name: Setup Gradle cache
         uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
+          gradle-home-cache-cleanup: true
 
       - name: Ensure consistent signing keystore
+        shell: bash
         env:
           UPLOAD_KEYSTORE_BASE64: ${{ secrets.UPLOAD_KEYSTORE_BASE64 }}
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           if [ -n "$UPLOAD_KEYSTORE_BASE64" ]; then
+            if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+              echo "::error::UPLOAD_KEYSTORE_BASE64 is set, but KEYSTORE_PASSWORD or KEY_PASSWORD secret is missing."
+              exit 1
+            fi
             printf '%s' "$UPLOAD_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > my-upload-key.jks
+            if [ ! -s my-upload-key.jks ]; then
+              echo "::error::Decoded my-upload-key.jks is empty. Re-check UPLOAD_KEYSTORE_BASE64 secret."
+              exit 1
+            fi
+            if ! keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
+              echo "::error::Cannot open my-upload-key.jks with alias 'upload' and KEYSTORE_PASSWORD. Verify secret values."
+              exit 1
+            fi
             echo "KEYSTORE_PATH=$PWD/my-upload-key.jks" >> "$GITHUB_ENV"
-            echo "Using UPLOAD_KEYSTORE_BASE64 release keystore."
+            echo "Verified UPLOAD_KEYSTORE_BASE64 release keystore (alias: upload)."
           elif [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d ' \t\r\n' | base64 --decode > debug.keystore
+            if [ ! -s debug.keystore ]; then
+              echo "::error::Decoded debug.keystore is empty. Re-check DEBUG_KEYSTORE_BASE64 secret."
+              exit 1
+            fi
             echo "Decoded DEBUG_KEYSTORE_BASE64 secret (consistent signing key)."
           elif [ -f debug.keystore.base64 ]; then
             tr -d ' \t\r\n' < debug.keystore.base64 | base64 --decode > debug.keystore
@@ -53,50 +95,70 @@ jobs:
           elif [ -f debug.keystore ]; then
             echo "Using existing debug.keystore file."
           else
-            echo "::error::Missing signing keystore! Add GitHub Secret DEBUG_KEYSTORE_BASE64 (copy contents of debug.keystore.base64 from AI Studio into Repo Settings -> Secrets and variables -> Actions -> New repository secret)."
+            echo "::error::Missing signing keystore! Add GitHub Secret UPLOAD_KEYSTORE_BASE64 (+ KEYSTORE_PASSWORD & KEY_PASSWORD) OR DEBUG_KEYSTORE_BASE64 in Repo Settings -> Secrets and variables -> Actions."
             exit 1
           fi
 
       - name: Build single Testing APK
+        shell: bash
         env:
           STORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           RUN_NUM: ${{ github.run_number }}
           APP_VERSION_INPUT: ${{ inputs.app_version }}
         run: |
-          chmod +x gradlew || true
-          APP_VERSION_CODE=$((100 + RUN_NUM))
-          DEFAULT_VERSION_NAME=$(grep -E 'versionName\s*=' app/build.gradle.kts | sed -n 's/.*"\([^"]*\)"[[:space:]]*$/\1/p' | head -n 1)
-          APP_VERSION_NAME="${APP_VERSION_INPUT:-${DEFAULT_VERSION_NAME:-1.0.0}}"
+          set -euo pipefail
+          chmod +x gradlew
+          APP_VERSION_CODE=$((120 + RUN_NUM))
+          APP_VERSION_NAME="${APP_VERSION_INPUT:-1.0.$((15 + RUN_NUM))}"
           echo "Building versionCode=${APP_VERSION_CODE}, versionName=${APP_VERSION_NAME}"
-          if [ -n "${{ env.KEYSTORE_PATH }}" ]; then
-            ./gradlew :app:assembleRelease -PappVersionCode="$APP_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME" --no-daemon
-            echo "APK_PATH=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
+          if [ -n "${KEYSTORE_PATH:-}" ]; then
+            ./gradlew :app:assembleRelease \
+              -PappVersionCode="$APP_VERSION_CODE" \
+              -PappVersionName="$APP_VERSION_NAME" \
+              --build-cache --no-daemon --stacktrace
+            OUT_APK="app/build/outputs/apk/release/app-release.apk"
           else
-            ./gradlew :app:assembleDebug -PappVersionCode="$APP_VERSION_CODE" -PappVersionName="$APP_VERSION_NAME" --no-daemon
-            echo "APK_PATH=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+            ./gradlew :app:assembleDebug \
+              -PappVersionCode="$APP_VERSION_CODE" \
+              -PappVersionName="$APP_VERSION_NAME" \
+              --build-cache --no-daemon --stacktrace
+            OUT_APK="app/build/outputs/apk/debug/app-debug.apk"
           fi
+          if [ ! -s "$OUT_APK" ]; then
+            echo "::error::Expected APK not found or empty at $OUT_APK"
+            exit 1
+          fi
+          echo "APK_PATH=$OUT_APK" >> "$GITHUB_ENV"
+          echo "APP_VERSION_NAME=$APP_VERSION_NAME" >> "$GITHUB_ENV"
+          echo "APP_VERSION_CODE=$APP_VERSION_CODE" >> "$GITHUB_ENV"
+          ls -lh "$OUT_APK"
 
       - name: Prepare versioned Testing APK
         id: meta
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION_TAG="testing-build-${{ github.run_number }}"
-          cp "$APK_PATH" "SmashingBurger-${VERSION_TAG}.apk"
+          ASSET_NAME="SmashingBurger-${VERSION_TAG}.apk"
+          cp "$APK_PATH" "$ASSET_NAME"
           echo "tag=${VERSION_TAG}" >> "$GITHUB_OUTPUT"
+          echo "asset=${ASSET_NAME}" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Pre-Release (Testing Channel)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
-          name: "Smashing Burger Testing #${{ github.run_number }}"
+          name: "Smashing Burger Testing #${{ github.run_number }} (v${{ env.APP_VERSION_NAME }})"
           prerelease: true
           make_latest: "false"
           body: |
             **Single Deployment — Testing Channel**
+            - Version: `v${{ env.APP_VERSION_NAME }}` (`versionCode: ${{ env.APP_VERSION_CODE }}`)
             - Branch: `${{ github.ref_name }}`
             - Commit: `${{ github.sha }}`
             - Commit message: ${{ github.event.head_commit.message }}
 
             1. On your **test phone**, switch to **Testing Mode** (`Setup → Workspace Mode`), then tap **Check Testing Updates**. Live phones staying in **Live Mode** will NOT see this update.
             2. Once verified, go to **Actions → Promote Testing to Live → Run workflow** to release this exact APK to Live without rebuilding.
-          files: SmashingBurger-${{ steps.meta.outputs.tag }}.apk
+          files: ${{ steps.meta.outputs.asset }}
