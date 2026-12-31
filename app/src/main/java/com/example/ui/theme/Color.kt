@@ -10,25 +10,25 @@ val SmashingAmber = Color(0xFFFFC107)       // Vivid amber fill — pair with da
 val SmashingAmberSoft = Color(0xFFFFF4CC)   // Soft sunlit amber glass tint
 val SmashingAmberInk = Color(0xFF141820)    // Crisp deep ink on light & amber surfaces
 
-// Frosted White & Glass Surfaces
-val GlassBgBase = Color(0xFFF6F8FC)         // Cool pearl-white base behind glass layers
-val GlassSurface = Color(0xDBFFFFFF)        // Primary frosted translucent white card (~86% white)
-val GlassSurfaceStrong = Color(0xF5FFFFFF)  // High-opacity frosted glass for header/bars/nav (~96% white)
-val GlassTrack = Color(0xCCEAF0F7)          // Translucent frosted track for segmented toggles & chips
-val GlassBorder = Color(0xFFDCE4F0)         // Hairline cool-slate glass edge
-val GlassBorderStrong = Color(0xFFEFF4FA)   // Specular white-tinted glass rim
-val GlassHighlight = Color(0xFFFFFFFF)      // Pure white elevated glass pill fill
+// Clean White & Soft-Glass Palette — Crisp, bright daylight POS aesthetic
+val GlassBgBase = Color(0xFFFAFBFD)         // Ultra-light near-white canvas behind cards
+val GlassSurface = Color(0xFFFFFFFF)        // Pure solid white card interior (no grey bleed)
+val GlassSurfaceStrong = Color(0xFFFFFFFF)  // Pure white surface for header/bars/nav
+val GlassTrack = Color(0xFFF3F5F8)          // Bright soft-white track for segmented toggles & chips
+val GlassBorder = Color(0xFFF0F2F6)         // Whisper-light off-white edge instead of grey
+val GlassBorderStrong = Color(0xFFF8F9FB)   // Nearly invisible white hairline rim
+val GlassHighlight = Color(0xFFFFFFFF)      // Pure white elevated pill fill
 
 val GlassInkPrimary = Color(0xFF141820)     // Primary crisp slate-ink text (17+:1 contrast)
 val GlassInkSecondary = Color(0xFF4F5969)   // Secondary readable slate text (6.5+:1 contrast)
 
-// Subtle atmospheric pearl-white glass backdrop gradient
+// Clean airy near-white backdrop gradient
 val GlassBackdropBrush = Brush.verticalGradient(
     colors = listOf(
         Color(0xFFFFFFFF),
-        Color(0xFFF2F6FC),
-        Color(0xFFF8F9FC),
-        Color(0xFFF0F4FA)
+        Color(0xFFFAFBFD),
+        Color(0xFFFFFFFF),
+        Color(0xFFF7F9FC)
     )
 )
 

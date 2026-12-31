@@ -422,10 +422,10 @@ internal fun MenuPosCard(
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
-        shadowElevation = if (qty > 0) 3.dp else 1.dp,
+        shadowElevation = if (qty > 0) 3.dp else 2.dp,
         border = BorderStroke(
             width = if (qty > 0) 2.dp else 1.dp,
-            color = if (qty > 0) SmashingAmber else GlassHighlight.copy(alpha = 0.9f)
+            color = if (qty > 0) SmashingAmber else GlassHighlight
         ),
         modifier = Modifier
             .fillMaxWidth()
