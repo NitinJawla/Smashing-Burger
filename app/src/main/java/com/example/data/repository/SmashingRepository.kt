@@ -49,12 +49,45 @@ data class PullSyncResult(
     val employeeCount: Int = 0,
     val salesSupported: Boolean = false,
     val attendanceSupported: Boolean = false,
+    val addonsSupported: Boolean = false,
     val serverVersion: String = ""
 ) {
     val hasChanges: Boolean
         get() = ordersAdded > 0 || ordersUpdated > 0 || ordersRemoved > 0 ||
             expensesAdded > 0 || expensesRemoved > 0 ||
             attendanceAdded > 0 || attendanceRemoved > 0
+}
+
+/**
+ * Merges remote add-ons from Google Sheets with local add-ons while preserving
+ * any local items that have pending offline upsert or delete sync operations.
+ */
+fun mergeSyncedAddons(
+    local: List<AddonOption>,
+    remote: List<AddonOption>,
+    addonsComplete: Boolean,
+    pendingUpsertIds: Set<String>,
+    pendingDeleteIds: Set<String>
+): List<AddonOption> {
+    val result = linkedMapOf<String, AddonOption>()
+    for (item in remote) {
+        if (item.id in pendingDeleteIds) continue
+        result[item.id] = item
+    }
+    if (!addonsComplete) {
+        for (item in local) {
+            if (item.id !in pendingDeleteIds && item.id !in result) {
+                result[item.id] = item
+            }
+        }
+    }
+    // Local unsynced edits/additions always win until pushed to Google Sheets.
+    for (item in local) {
+        if (item.id in pendingUpsertIds) {
+            result[item.id] = item
+        }
+    }
+    return result.values.toList()
 }
 
 data class CartLine(
@@ -252,8 +285,12 @@ class SmashingRepository(
     val settings: Flow<AppSettings> = settingsStore.settingsFlow
 
     suspend fun ensureSeeded() {
-        if (dao.countMenuItems() == 0) {
+        val currentSettings = settingsStore.settingsFlow.first()
+        if (dao.countMenuItems() == 0 && !currentSettings.hasSeededMenuOnce) {
             dao.upsertMenuItems(SmashingSeedData.menuItems)
+            settingsStore.markMenuSeeded()
+        } else if (dao.countMenuItems() > 0 && !currentSettings.hasSeededMenuOnce) {
+            settingsStore.markMenuSeeded()
         }
         if (dao.countEmployees() == 0) {
             dao.upsertEmployees(SmashingSeedData.employees)
@@ -800,7 +837,44 @@ class SmashingRepository(
 
     suspend fun updateMenuItem(item: MenuItemEntity) {
         dao.upsertMenuItem(item)
-        queueOp(opType = OP_MENU_UPSERT, entityId = item.id)
+        settingsStore.markMenuSeeded()
+        queueOp(
+            opType = OP_MENU_UPSERT,
+            entityId = item.id,
+            replaceTypes = listOf(OP_MENU_UPSERT, OP_MENU_DELETE)
+        )
+    }
+
+    suspend fun deleteMenuItem(id: String) {
+        dao.deleteMenuItem(id)
+        settingsStore.markMenuSeeded()
+        queueOp(
+            opType = OP_MENU_DELETE,
+            entityId = id,
+            replaceTypes = listOf(OP_MENU_UPSERT, OP_MENU_DELETE)
+        )
+    }
+
+    suspend fun upsertAddon(addon: AddonOption) {
+        val current = settingsStore.settingsFlow.first().addons.toMutableList()
+        val idx = current.indexOfFirst { it.id == addon.id }
+        if (idx >= 0) current[idx] = addon else current.add(addon)
+        settingsStore.saveAddons(current)
+        queueOp(
+            opType = OP_ADDON_UPSERT,
+            entityId = addon.id,
+            replaceTypes = listOf(OP_ADDON_UPSERT, OP_ADDON_DELETE)
+        )
+    }
+
+    suspend fun deleteAddon(addonId: String) {
+        val current = settingsStore.settingsFlow.first().addons
+        settingsStore.saveAddons(current.filterNot { it.id == addonId })
+        queueOp(
+            opType = OP_ADDON_DELETE,
+            entityId = addonId,
+            replaceTypes = listOf(OP_ADDON_UPSERT, OP_ADDON_DELETE)
+        )
     }
 
     suspend fun saveEmployee(employee: EmployeeEntity) {
@@ -911,6 +985,13 @@ class SmashingRepository(
                 val item = dao.getMenuItemById(op.entityId) ?: return Result.success(Unit)
                 sheetsClient.pushMenuItem(webAppUrl, item)
             }
+            OP_MENU_DELETE -> sheetsClient.deleteMenuItem(webAppUrl, op.entityId)
+            OP_ADDON_UPSERT -> {
+                val addon = settingsStore.settingsFlow.first().addons.firstOrNull { it.id == op.entityId }
+                    ?: return Result.success(Unit)
+                sheetsClient.pushAddon(webAppUrl, addon)
+            }
+            OP_ADDON_DELETE -> sheetsClient.deleteAddon(webAppUrl, op.entityId)
             OP_EMP_UPSERT -> {
                 val emp = dao.getEmployeeById(op.entityId) ?: return Result.success(Unit)
                 sheetsClient.pushEmployee(webAppUrl, emp)
@@ -942,7 +1023,11 @@ class SmashingRepository(
                 val pendingAttendanceIds = dao.getPendingSyncEntityIds(
                     listOf(OP_ATT_UPSERT, OP_ATT_DELETE)
                 ).toSet()
-                val pendingMenuIds = dao.getPendingSyncEntityIds(listOf(OP_MENU_UPSERT)).toSet()
+                val pendingMenuIds = dao.getPendingSyncEntityIds(
+                    listOf(OP_MENU_UPSERT, OP_MENU_DELETE)
+                ).toSet()
+                val pendingAddonUpsertIds = dao.getPendingSyncEntityIds(listOf(OP_ADDON_UPSERT)).toSet()
+                val pendingAddonDeleteIds = dao.getPendingSyncEntityIds(listOf(OP_ADDON_DELETE)).toSet()
                 val pendingEmpIds = dao.getPendingSyncEntityIds(listOf(OP_EMP_UPSERT, OP_EMP_DELETE)).toSet()
 
                 var ordersAdded = 0
@@ -1058,7 +1143,25 @@ class SmashingRepository(
                     }
                 }
 
-                if (snap.menuItems.isNotEmpty()) {
+                if (snap.hasMenuPayload) {
+                    val existingMenu = dao.getAllMenuItems().associateBy { it.id }
+                    val remoteMenuIds = snap.menuItems.map { it.id }.toSet()
+                    val changedMenu = snap.menuItems
+                        .filter { it.id !in pendingMenuIds }
+                        .map { item -> item.copy(imageUri = existingMenu[item.id]?.imageUri.orEmpty()) }
+                        .filter { existingMenu[it.id] != it }
+                    if (changedMenu.isNotEmpty()) {
+                        dao.upsertMenuItems(changedMenu)
+                    }
+                    if (snap.menuComplete) {
+                        val staleMenuIds = existingMenu.keys
+                            .filter { it !in remoteMenuIds && it !in pendingMenuIds }
+                        if (staleMenuIds.isNotEmpty()) {
+                            staleMenuIds.chunked(200).forEach { dao.deleteMenuItemsByIds(it) }
+                        }
+                        settingsStore.markMenuSeeded()
+                    }
+                } else if (snap.menuItems.isNotEmpty()) {
                     val existingMenu = dao.getAllMenuItems().associateBy { it.id }
                     val changedMenu = snap.menuItems
                         .filter { it.id !in pendingMenuIds }
@@ -1066,6 +1169,20 @@ class SmashingRepository(
                         .filter { existingMenu[it.id] != it }
                     if (changedMenu.isNotEmpty()) {
                         dao.upsertMenuItems(changedMenu)
+                    }
+                }
+
+                if (snap.hasAddonsPayload) {
+                    val localAddons = settingsStore.settingsFlow.first().addons
+                    val mergedAddons = mergeSyncedAddons(
+                        local = localAddons,
+                        remote = snap.addons,
+                        addonsComplete = snap.addonsComplete,
+                        pendingUpsertIds = pendingAddonUpsertIds,
+                        pendingDeleteIds = pendingAddonDeleteIds
+                    )
+                    if (mergedAddons != localAddons) {
+                        settingsStore.saveAddons(mergedAddons)
                     }
                 }
 
@@ -1095,6 +1212,7 @@ class SmashingRepository(
                     employeeCount = snap.employees.size,
                     salesSupported = snap.hasSalesPayload,
                     attendanceSupported = snap.hasAttendancePayload,
+                    addonsSupported = snap.hasAddonsPayload,
                     serverVersion = snap.serverVersion
                 )
 
@@ -1102,7 +1220,9 @@ class SmashingRepository(
                     val pendingCount = dao.getPendingSyncOps().size
                     val statusMsg = when {
                         !result.salesSupported || !result.attendanceSupported ->
-                            "Connected (Apps Script v${result.serverVersion.ifBlank { "5.x" }} — update to v6.0 for Attendance & Server Lock)"
+                            "Connected (Apps Script v${result.serverVersion.ifBlank { "5.x" }} — update to v6.2 for Menu Delete & Add-Ons sync)"
+                        !result.addonsSupported ->
+                            "Connected (Apps Script v${result.serverVersion.ifBlank { "6.1" }} — update to v6.2 for Add-Ons & Menu Delete sync)"
                         pendingCount > 0 -> "Live synced • $pendingCount queued"
                         else -> "Live synced • ${result.ordersTotal} orders, ${result.expensesTotal} exp, ${result.attendanceTotal} att"
                     }
@@ -1130,8 +1250,8 @@ class SmashingRepository(
 
         return pullRemoteUpdates(updateSyncStatus = true).fold(
             onSuccess = { pull ->
-                val msg = if (!pull.salesSupported || !pull.attendanceSupported) {
-                    "Update Google Apps Script to v6.0 & deploy New Version for Attendance sync and server password lock."
+                val msg = if (!pull.salesSupported || !pull.attendanceSupported || !pull.addonsSupported) {
+                    "Update Google Apps Script to v6.2 & deploy New Version for Menu Delete & Add-Ons Sheet sync."
                 } else {
                     "Synced! Pushed ${flush.syncedCount} • ${pull.ordersTotal} orders, ${pull.expensesTotal} exp, ${pull.attendanceTotal} attendance"
                 }
@@ -1154,6 +1274,9 @@ class SmashingRepository(
         const val OP_ATT_UPSERT = "ATT_UPSERT"
         const val OP_ATT_DELETE = "ATT_DELETE"
         const val OP_MENU_UPSERT = "MENU_UPSERT"
+        const val OP_MENU_DELETE = "MENU_DELETE"
+        const val OP_ADDON_UPSERT = "ADDON_UPSERT"
+        const val OP_ADDON_DELETE = "ADDON_DELETE"
         const val OP_EMP_UPSERT = "EMP_UPSERT"
         const val OP_EMP_DELETE = "EMP_DELETE"
 

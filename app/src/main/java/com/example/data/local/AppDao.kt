@@ -25,6 +25,12 @@ interface AppDao {
     @Update
     suspend fun updateMenuItem(item: MenuItemEntity)
 
+    @Query("DELETE FROM menu_items WHERE id = :id")
+    suspend fun deleteMenuItem(id: String)
+
+    @Query("DELETE FROM menu_items WHERE id IN (:ids)")
+    suspend fun deleteMenuItemsByIds(ids: List<String>)
+
     @Query("SELECT COUNT(*) FROM menu_items")
     suspend fun countMenuItems(): Int
 

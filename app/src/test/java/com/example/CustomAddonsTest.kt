@@ -5,6 +5,7 @@ import com.example.data.local.MenuItemEntity
 import com.example.data.repository.CartLine
 import com.example.data.repository.computeOrderTotals
 import com.example.data.repository.formatOrderSummary
+import com.example.data.repository.mergeSyncedAddons
 import com.example.data.repository.toggleCartLineUnitCustomAddon
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -115,5 +116,33 @@ class CustomAddonsTest {
         assertEquals(20.0, legacy.addOnUnitPrice, 0.001)
         assertEquals("+Cheese", legacy.addonTags())
         assertEquals("2× Classic Smash (+Cheese)", formatOrderSummary(listOf(legacy)))
+    }
+
+    @Test
+    fun mergeSyncedAddons_completeRemoteRemovesDeleted_andProtectsPendingOps() {
+        val cheese = AddonOption.DEFAULTS[0]
+        val spicy = AddonOption.DEFAULTS[1]
+        val localUpdatedCheese = cheese.copy(price = 25.0)
+        val localUnsyncedDip = AddonOption(id = "ADD_DIP", name = "Garlic Dip", price = 30.0, cogs = 7.0)
+
+        val merged = mergeSyncedAddons(
+            local = listOf(localUpdatedCheese, spicy, localUnsyncedDip),
+            remote = listOf(cheese, spicy),
+            addonsComplete = true,
+            pendingUpsertIds = setOf(cheese.id, localUnsyncedDip.id),
+            pendingDeleteIds = setOf(spicy.id)
+        )
+
+        assertEquals(listOf(localUpdatedCheese, localUnsyncedDip), merged)
+
+        // When complete remote is empty and nothing is pending, local list clears cleanly.
+        val cleared = mergeSyncedAddons(
+            local = listOf(cheese, spicy),
+            remote = emptyList(),
+            addonsComplete = true,
+            pendingUpsertIds = emptySet(),
+            pendingDeleteIds = emptySet()
+        )
+        assertTrue(cleared.isEmpty())
     }
 }

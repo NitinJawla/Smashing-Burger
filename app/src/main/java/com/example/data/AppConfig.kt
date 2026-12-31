@@ -6,7 +6,7 @@ package com.example.data
  */
 object AppConfig {
     // Locked Google Apps Script Web App URL (Production / Live Mode only — Testing Mode never calls this)
-    const val HARDCODED_APPS_SCRIPT_URL: String = "https://script.google.com/macros/s/AKfycbxuqSxqP4aoNIQ5AtKJ4N2tRlkby7CWPzyTP4UknluBpvbB-lJOJBgVYJJhwb40caXXpw/exec"
+    const val HARDCODED_APPS_SCRIPT_URL: String = "https://script.google.com/macros/s/AKfycbyflMnj4WDO3ofIPm07i7-_J6iY63Hjf_2i3ti1z0LybIaBC2nJTfC94pLgo76jxAb7ZQ/exec"
 
     // Locked public GitHub repository ("owner/repo") for in-app Live & Testing APK updates
     const val HARDCODED_GITHUB_REPO: String = "NitinJawla/Smashing-Burger"

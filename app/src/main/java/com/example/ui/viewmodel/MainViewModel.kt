@@ -336,9 +336,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         val pullRes = liveRepository.pullRemoteUpdates(updateSyncStatus = true)
                         pullRes.onSuccess { pull ->
                             when {
-                                (!pull.salesSupported || !pull.attendanceSupported) && !hasShownBackendUpgradeHint -> {
+                                (!pull.salesSupported || !pull.attendanceSupported || !pull.addonsSupported) && !hasShownBackendUpgradeHint -> {
                                     hasShownBackendUpgradeHint = true
-                                    _toasts.tryEmit("Update Google Apps Script to v6.0 for Attendance sync & server password lock.")
+                                    _toasts.tryEmit("Update Google Apps Script to v6.2 for Menu Delete & Add-Ons Sheet sync.")
                                 }
                                 pull.ordersAdded > 5 -> {
                                     _toasts.tryEmit("Loaded ${pull.ordersAdded} orders from Google Sheets")
@@ -525,26 +525,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun saveAddon(addon: AddonOption, onComplete: () -> Unit = {}) {
+        val repo = activeRepo
         viewModelScope.launch {
-            val current = uiState.value.settings.addons.toMutableList()
-            val clean = addon.copy(name = addon.name.trim(), price = addon.price.coerceAtLeast(0.0), cogs = addon.cogs.coerceAtLeast(0.0))
-            val existingIdx = current.indexOfFirst { it.id == clean.id }
-            if (existingIdx >= 0) current[existingIdx] = clean else current.add(clean)
-            activeRepo.saveAddons(current)
-            _toasts.tryEmit(if (existingIdx >= 0) "Updated add-on: ${clean.name}" else "Added add-on: ${clean.name}")
+            val isExisting = uiState.value.settings.addons.any { it.id == addon.id }
+            val clean = addon.copy(
+                name = addon.name.trim(),
+                price = addon.price.coerceAtLeast(0.0),
+                cogs = addon.cogs.coerceAtLeast(0.0)
+            )
+            repo.upsertAddon(clean)
+            val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+            _toasts.tryEmit(if (isExisting) "Updated add-on: ${clean.name}$tail" else "Added add-on: ${clean.name}$tail")
             onComplete()
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 
     fun deleteAddon(addonId: String) {
+        val repo = activeRepo
         viewModelScope.launch {
-            val current = uiState.value.settings.addons
-            val removed = current.firstOrNull { it.id == addonId }
-            val updated = current.filterNot { it.id == addonId }
-            activeRepo.saveAddons(updated)
+            val removed = uiState.value.settings.addons.firstOrNull { it.id == addonId }
+            repo.deleteAddon(addonId)
             if (removed != null) {
-                _toasts.tryEmit("Deleted add-on: ${removed.name}")
+                val tail = if (repo.isTestingMode) " (Testing Sandbox)" else " • Syncing"
+                _toasts.tryEmit("Deleted add-on: ${removed.name}$tail")
             }
+            if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
         }
     }
 
@@ -985,6 +991,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toasts.tryEmit(
                     if (repo.isTestingMode) "Updated ${item.name} in Testing Sandbox"
                     else "Updated ${item.name} • Syncing in background"
+                )
+                onComplete()
+                if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)
+            } finally {
+                _isSubmitting.value = false
+            }
+        }
+    }
+
+    fun deleteMenuItem(item: MenuItemEntity, onComplete: () -> Unit = {}) {
+        val repo = activeRepo
+        viewModelScope.launch {
+            _isSubmitting.value = true
+            try {
+                repo.deleteMenuItem(item.id)
+                _cart.value = _cart.value.filterNot { it.menuItem.id == item.id }
+                _toasts.tryEmit(
+                    if (repo.isTestingMode) "Deleted ${item.name} from Testing Sandbox"
+                    else "Deleted ${item.name} • Syncing in background"
                 )
                 onComplete()
                 if (!repo.isTestingMode) scheduleBackgroundSync(immediate = true)

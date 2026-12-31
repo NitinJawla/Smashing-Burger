@@ -98,7 +98,8 @@ data class AppSettings(
     val showPaymentOptions: Boolean = true,
     val showMarkServedStep: Boolean = true,
     val serverClockOffsetMs: Long = 0L,
-    val addons: List<AddonOption> = AddonOption.DEFAULTS
+    val addons: List<AddonOption> = AddonOption.DEFAULTS,
+    val hasSeededMenuOnce: Boolean = false
 ) {
     val hasPrinter: Boolean get() = printerMac.isNotBlank()
     val isPrinterActive: Boolean get() = hasPrinter && printerEnabled
@@ -133,6 +134,7 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_MARK_SERVED_STEP = booleanPreferencesKey("show_mark_served_step")
         val SERVER_CLOCK_OFFSET_MS = longPreferencesKey("server_clock_offset_ms")
         val CUSTOM_ADDONS_JSON = stringPreferencesKey("custom_addons_json")
+        val MENU_SEEDED_ONCE = booleanPreferencesKey("menu_seeded_once")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -179,7 +181,8 @@ class SettingsDataStore(private val context: Context) {
             showPaymentOptions = prefs[Keys.SHOW_PAYMENT_OPTIONS] ?: true,
             showMarkServedStep = prefs[Keys.SHOW_MARK_SERVED_STEP] ?: true,
             serverClockOffsetMs = prefs[Keys.SERVER_CLOCK_OFFSET_MS] ?: 0L,
-            addons = AddonOption.decodeList(prefs[Keys.CUSTOM_ADDONS_JSON])
+            addons = AddonOption.decodeList(prefs[Keys.CUSTOM_ADDONS_JSON]),
+            hasSeededMenuOnce = prefs[Keys.MENU_SEEDED_ONCE] ?: false
         )
     }
 
@@ -290,5 +293,9 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun saveAddons(addons: List<AddonOption>) {
         context.dataStore.edit { it[Keys.CUSTOM_ADDONS_JSON] = AddonOption.encodeList(addons) }
+    }
+
+    suspend fun markMenuSeeded() {
+        context.dataStore.edit { it[Keys.MENU_SEEDED_ONCE] = true }
     }
 }

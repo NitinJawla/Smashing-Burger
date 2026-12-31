@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import com.example.data.local.AddonOption
 import com.example.data.local.AttendanceEntity
 import com.example.data.local.EmployeeEntity
 import com.example.data.local.ExpenseEntryEntity
@@ -30,13 +31,18 @@ data class PasswordVerifyResult(
 
 data class SheetSnapshot(
     val menuItems: List<MenuItemEntity>,
+    val addons: List<AddonOption> = emptyList(),
     val employees: List<EmployeeEntity>,
     val salesOrders: List<SalesOrderEntity> = emptyList(),
     val expenses: List<ExpenseEntryEntity> = emptyList(),
     val attendance: List<AttendanceEntity> = emptyList(),
+    val hasMenuPayload: Boolean = false,
+    val hasAddonsPayload: Boolean = false,
     val hasSalesPayload: Boolean = false,
     val hasExpensesPayload: Boolean = false,
     val hasAttendancePayload: Boolean = false,
+    val menuComplete: Boolean = false,
+    val addonsComplete: Boolean = false,
     val salesComplete: Boolean = false,
     val expensesComplete: Boolean = false,
     val attendanceComplete: Boolean = false,
@@ -122,6 +128,7 @@ class GoogleSheetsClient {
                 val json = JSONObject(body)
                 if (!json.optBoolean("ok", false)) error(json.optString("error", "Sheet read error"))
 
+                val hasMenu = json.has("menu") && !json.isNull("menu")
                 val menuList = mutableListOf<MenuItemEntity>()
                 val menuArray = json.optJSONArray("menu")
                 if (menuArray != null) {
@@ -142,6 +149,27 @@ class GoogleSheetsClient {
                                     costStatus = o.optString("costStatus", "Estimated"),
                                     note = o.optString("note", ""),
                                     active = o.optBoolean("active", true)
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val hasAddons = json.has("addons") && !json.isNull("addons")
+                val addonList = mutableListOf<AddonOption>()
+                val addonArray = json.optJSONArray("addons")
+                if (addonArray != null) {
+                    for (i in 0 until addonArray.length()) {
+                        val o = addonArray.optJSONObject(i) ?: continue
+                        val id = o.optString("id", "").trim()
+                        val name = o.optString("name", "").trim()
+                        if (id.isNotBlank() && name.isNotBlank()) {
+                            addonList.add(
+                                AddonOption(
+                                    id = id,
+                                    name = name,
+                                    price = o.optDouble("price", 0.0).coerceAtLeast(0.0),
+                                    cogs = o.optDouble("cogs", 0.0).coerceAtLeast(0.0)
                                 )
                             )
                         }
@@ -268,13 +296,18 @@ class GoogleSheetsClient {
 
                 SheetSnapshot(
                     menuItems = menuList,
+                    addons = addonList,
                     employees = empList,
                     salesOrders = salesList,
                     expenses = expenseList,
                     attendance = attendanceList,
+                    hasMenuPayload = hasMenu,
+                    hasAddonsPayload = hasAddons,
                     hasSalesPayload = hasSales,
                     hasExpensesPayload = hasExpenses,
                     hasAttendancePayload = hasAttendance,
+                    menuComplete = json.optBoolean("menuComplete", false),
+                    addonsComplete = json.optBoolean("addonsComplete", false),
                     salesComplete = json.optBoolean("salesComplete", false),
                     expensesComplete = json.optBoolean("expensesComplete", false),
                     attendanceComplete = json.optBoolean("attendanceComplete", false),
@@ -442,6 +475,27 @@ class GoogleSheetsClient {
             put("note", item.note)
             put("active", item.active)
         })
+    }
+
+    suspend fun deleteMenuItem(webAppUrl: String, id: String): Result<Unit> = postJson(webAppUrl) {
+        put("action", "delete_menu_item")
+        put("id", id)
+    }
+
+    suspend fun pushAddon(webAppUrl: String, addon: AddonOption): Result<Unit> = postJson(webAppUrl) {
+        put("action", "upsert_addon")
+        put("addon", JSONObject().apply {
+            put("id", addon.id)
+            put("name", addon.name)
+            put("price", addon.price)
+            put("cogs", addon.cogs)
+            put("active", true)
+        })
+    }
+
+    suspend fun deleteAddon(webAppUrl: String, id: String): Result<Unit> = postJson(webAppUrl) {
+        put("action", "delete_addon")
+        put("id", id)
     }
 
     suspend fun pushEmployee(webAppUrl: String, employee: EmployeeEntity): Result<Unit> = postJson(webAppUrl) {

@@ -1,9 +1,9 @@
 /**
  * ============================================================================
- *  SMASHING BURGER — SINGLE-SHEET DECADE-READY BACKEND (v6.1)
+ *  SMASHING BURGER — SINGLE-SHEET DECADE-READY BACKEND (v6.2)
  *  Vivek Vihar, Delhi | 100% Pure Vegetarian
  * ----------------------------------------------------------------------------
- *  CLEAN FIXED-TAB ARCHITECTURE (ONLY 8 PERMANENT TABS FOREVER!):
+ *  CLEAN FIXED-TAB ARCHITECTURE (ONLY 9 PERMANENT TABS FOREVER!):
  *    1. Dashboard     — Live Year / Month / Week dropdowns, Sales, Profit,
  *                       Payment Mode Split, Staff Attendance & 7 charts
  *    2. Sales         — ALL orders for ALL years in ONE sheet
@@ -11,17 +11,27 @@
  *    4. Summary       — ALL Daily / Weekly / Monthly / Yearly rollups in ONE
  *                       sheet (filter by PeriodType, Year, Month, Week!)
  *    5. Item_Stats    — Best sellers across all years (Year column)
- *    6. Menu_Catalog  — 33 pure-veg menu items (fresh seed)
+ *    6. Menu_Catalog  — Editable menu catalog (Add, Edit & Delete from app!)
  *    7. Employees     — 5 staff members (fresh seed)
  *    8. Attendance    — Date-wise staff check-in, check-out, hours & absences
+ *    9. Add_Ons       — Editable Add-Ons catalog (Extra Cheese, Make Spicier,
+ *                       plus any custom add-ons managed from the app!)
  *
- *  • WHAT'S NEW IN v6.1 (FASTER SYNC + NEW DASHBOARD):
+ *  • WHAT'S NEW IN v6.2 (FULL MENU DELETE + ADD-ONS SHEET SYNC):
+ *    - NEW `Add_Ons` tab synced two-way with the app (`upsert_addon`,
+ *      `delete_addon`, and live `addons` array on every `pull`/`snapshot`).
+ *    - NEW `delete_menu_item` action so items deleted in the app are actually
+ *      removed from `Menu_Catalog` (including default seed items).
+ *    - Header-only preservation: deleting every menu item or add-on leaves
+ *      the header row intact so defaults are NOT resurrected on next setup.
+ *    - `menuComplete` & `addonsComplete` flags keep deletions synced across
+ *      multiple phones cleanly.
+ *
+ *  • v6.1 HIGHLIGHTS (KEPT INTACT):
  *    - ~10× faster order/expense writes: `doPost` updates Summary/Item_Stats
  *      without tearing down & recreating Dashboard charts on every order!
  *      All Dashboard KPIs, tables & charts stay 100% LIVE via formulas.
- *    - NEW Dashboard sections: Payment Mode Split (UPI / Cash / Unpaid / Other)
- *      & Staff Attendance Summary (Present, Absent, Hours, Avg Shift, %)
- *      with dedicated embedded charts (zero overlap).
+ *    - Payment Mode Split & Staff Attendance Summary with embedded charts.
  *    - Timezone-safe date/time normalization (uses sheet script timezone).
  *    - Blank payment modes safely default to "Unpaid" (never falsely locked).
  *
@@ -34,17 +44,17 @@
  *    - To change the password later: run `setEditLockPassword("newPass")` once
  *      from the Apps Script editor.
  *
- *  UPGRADING FROM v5.x / v6.0 (ZERO DATA LOSS):
+ *  UPGRADING FROM v5.x / v6.0 / v6.1 (ZERO DATA LOSS):
  *   1. Open your existing Google Sheet → Extensions → Apps Script.
  *   2. Replace ALL code with this file → Save.
- *   3. Run `setupSmashingBurgersSheet` once (builds the new v6.1 Dashboard,
- *      keeps all existing data intact & keeps Server 12h Lock active).
+ *   3. Run `setupSmashingBurgersSheet` once (adds the `Add_Ons` tab, keeps
+ *      all existing Sales, Expenses, Menu & Attendance data intact).
  *   4. Deploy → Manage deployments → Edit (pencil icon) → Version: New version
  *      → Deploy (keeps the SAME Web App `/exec` URL!).
  * ============================================================================
  */
 
-var SCRIPT_VERSION = "6.1";
+var SCRIPT_VERSION = "6.2";
 var GST_RATE_DEFAULT = 0.05;
 var LOCK_WINDOW_MS = 12 * 60 * 60 * 1000; // 12 hours enforced server-side
 var LOCK_PROP_SALT = "EDIT_LOCK_SALT";
@@ -66,7 +76,8 @@ var SHEETS = {
   ITEM_STATS: "Item_Stats",
   MENU: "Menu_Catalog",
   EMPLOYEES: "Employees",
-  ATTENDANCE: "Attendance"
+  ATTENDANCE: "Attendance",
+  ADDONS: "Add_Ons"
 };
 
 var COLORS = {
@@ -158,12 +169,17 @@ var SEED_EMPLOYEES = [
   ["EMP_JATIN", "Jatin", "Partner", "", 0, "2026-09-01", "Active", "Co-owner • Finance & expansion"]
 ];
 
+var SEED_ADDONS = [
+  ["ADD_CHEESE", "Extra Cheese", 20.00, 8.00, true],
+  ["ADD_SPICIER", "Make Spicier", 20.00, 2.50, true]
+];
+
 // ---------------- CUSTOM MENU ----------------
 
 function onOpen() {
   SpreadsheetApp.getUi()
     .createMenu("Smashing Burger")
-    .addItem("Run Setup / Upgrade to v6.1", "setupSmashingBurgersSheet")
+    .addItem("Run Setup / Upgrade to v6.2", "setupSmashingBurgersSheet")
     .addItem("Rebuild Summary & Dashboard", "rebuildAllSummariesAndDashboard")
     .addItem("Check Server Lock Status", "checkEditLockStatus")
     .addToUi();
@@ -189,32 +205,8 @@ function setupSmashingBurgersSheet() {
   // 5. Item_Stats sheet (all years with Year column)
   getOrCreateSheet_(ss, SHEETS.ITEM_STATS);
 
-  // 6. Master Menu Catalog (fresh seed only if empty)
-  var menuSheet = getOrCreateSheet_(ss, SHEETS.MENU);
-  if (menuSheet.getLastRow() <= 1) {
-    menuSheet.clear();
-    var menuHeader = [
-      "ID", "Name", "Category", "Description", "SellingPrice", "COGS",
-      "CostStatus", "IsBestSeller", "IsNew", "Note", "Active",
-      "NetExGST", "Contribution", "FoodCostPct"
-    ];
-    menuSheet.getRange(1, 1, 1, menuHeader.length).setValues([menuHeader]);
-    styleHeader_(menuSheet, 1, menuHeader.length);
-    var rows = SEED_MENU.map(function (r, idx) {
-      var rowNum = idx + 2;
-      return r.concat([
-        "=E" + rowNum + "/(1+" + GST_RATE_DEFAULT + ")",
-        "=L" + rowNum + "-F" + rowNum,
-        "=IF(L" + rowNum + ">0,F" + rowNum + "/L" + rowNum + ",0)"
-      ]);
-    });
-    menuSheet.getRange(2, 1, rows.length, menuHeader.length).setValues(rows);
-    menuSheet.getRange(2, 5, rows.length, 2).setNumberFormat("₹#,##0.00");
-    menuSheet.getRange(2, 12, rows.length, 2).setNumberFormat("₹#,##0.00");
-    menuSheet.getRange(2, 14, rows.length, 1).setNumberFormat("0.0%");
-    menuSheet.setFrozenRows(1);
-    menuSheet.autoResizeColumns(1, menuHeader.length);
-  }
+  // 6. Master Menu Catalog (fresh seed only on brand-new sheet — preserves empty catalog if all items deleted)
+  ensureMenuSheet_(ss, true);
 
   // 7. Employees directory (fresh seed only if empty)
   var empSheet = getOrCreateSheet_(ss, SHEETS.EMPLOYEES);
@@ -233,22 +225,25 @@ function setupSmashingBurgersSheet() {
   // 8. Staff Attendance sheet (date-wise check-in, check-out, hours, absents)
   ensureAttendanceSheet_(ss);
 
-  // 9. Initialize server-side hashed edit lock password (only if not yet set)
+  // 9. Add-Ons catalog (fresh seed only on brand-new sheet — preserves empty list if all add-ons deleted)
+  ensureAddOnsSheet_(ss, true);
+
+  // 10. Initialize server-side hashed edit lock password (only if not yet set)
   ensureLockPasswordConfigured_();
 
-  // 10. Remove unused blank default Sheet1
+  // 11. Remove unused blank default Sheet1
   var sheet1 = ss.getSheetByName("Sheet1");
   if (sheet1 && ss.getSheets().length > 1 && sheet1.getLastRow() === 0) {
     ss.deleteSheet(sheet1);
   }
 
-  // 11. Build Summary & Executive Dashboard
+  // 12. Build Summary & Executive Dashboard
   rebuildAllSummariesAndDashboard();
 
   try {
     ss.setActiveSheet(ss.getSheetByName(SHEETS.DASHBOARD));
     ss.toast(
-      "v" + SCRIPT_VERSION + " ready! 8 fixed sheets (incl. Attendance) + Server 12h Edit Lock active.",
+      "v" + SCRIPT_VERSION + " ready! 9 fixed sheets (incl. Add_Ons & Attendance) + Server 12h Edit Lock active.",
       "Smashing Burger",
       8
     );
@@ -451,6 +446,64 @@ function ensureAttendanceSheet_(ss) {
       .setBackground(COLORS.RED_SOFT).setFontColor(COLORS.RED).setBold(true)
       .setRanges([statusRange]).build();
     sh.setConditionalFormatRules([presentRule, absentRule]);
+  }
+  return sh;
+}
+
+function ensureMenuSheet_(ss, seedIfEmpty) {
+  var sh = getOrCreateSheet_(ss, SHEETS.MENU);
+  if (sh.getLastRow() === 0) {
+    var menuHeader = [
+      "ID", "Name", "Category", "Description", "SellingPrice", "COGS",
+      "CostStatus", "IsBestSeller", "IsNew", "Note", "Active",
+      "NetExGST", "Contribution", "FoodCostPct"
+    ];
+    sh.getRange(1, 1, 1, menuHeader.length).setValues([menuHeader]);
+    styleHeader_(sh, 1, menuHeader.length);
+    if (seedIfEmpty) {
+      var rows = SEED_MENU.map(function (r, idx) {
+        var rowNum = idx + 2;
+        return r.concat([
+          "=E" + rowNum + "/(1+" + GST_RATE_DEFAULT + ")",
+          "=L" + rowNum + "-F" + rowNum,
+          "=IF(L" + rowNum + ">0,F" + rowNum + "/L" + rowNum + ",0)"
+        ]);
+      });
+      sh.getRange(2, 1, rows.length, menuHeader.length).setValues(rows);
+      sh.getRange(2, 5, rows.length, 2).setNumberFormat("₹#,##0.00");
+      sh.getRange(2, 12, rows.length, 2).setNumberFormat("₹#,##0.00");
+      sh.getRange(2, 14, rows.length, 1).setNumberFormat("0.0%");
+    }
+    sh.setFrozenRows(1);
+    sh.autoResizeColumns(1, menuHeader.length);
+  }
+  return sh;
+}
+
+function ensureAddOnsSheet_(ss, seedIfEmpty) {
+  var sh = getOrCreateSheet_(ss, SHEETS.ADDONS);
+  if (sh.getLastRow() === 0) {
+    var header = ["ID", "Name", "Price", "COGS", "Active", "NetExGST", "Contribution", "FoodCostPct"];
+    sh.getRange(1, 1, 1, header.length).setValues([header]);
+    styleHeader_(sh, 1, header.length);
+    if (seedIfEmpty) {
+      var rows = SEED_ADDONS.map(function (r, idx) {
+        var rowNum = idx + 2;
+        return r.concat([
+          "=C" + rowNum + "/(1+" + GST_RATE_DEFAULT + ")",
+          "=F" + rowNum + "-D" + rowNum,
+          "=IF(F" + rowNum + ">0,D" + rowNum + "/F" + rowNum + ",0)"
+        ]);
+      });
+      sh.getRange(2, 1, rows.length, header.length).setValues(rows);
+      sh.getRange(2, 3, rows.length, 2).setNumberFormat("₹#,##0.00");
+      sh.getRange(2, 6, rows.length, 2).setNumberFormat("₹#,##0.00");
+      sh.getRange(2, 8, rows.length, 1).setNumberFormat("0.0%");
+    }
+    sh.setFrozenRows(1);
+    sh.setColumnWidth(1, 130);
+    sh.setColumnWidth(2, 190);
+    sh.autoResizeColumns(3, 6);
   }
   return sh;
 }
@@ -659,14 +712,18 @@ function doGet(e) {
         lockWindowMs: LOCK_WINDOW_MS,
         passwordConfigured: true,
         attendanceSupported: true,
-        message: "Connected to Smashing Burger Sheet v" + SCRIPT_VERSION + " (Attendance + Server Lock)"
+        addonsSupported: true,
+        menuDeleteSupported: true,
+        message: "Connected to Smashing Burger Sheet v" + SCRIPT_VERSION + " (Menu Delete + Add-Ons + Attendance + Server Lock)"
       });
     }
 
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     var isFastPull = (action === "pull");
 
-    var menu = readObjects_(ss.getSheetByName(SHEETS.MENU), [
+    var menuSheet = ss.getSheetByName(SHEETS.MENU);
+    var menuComplete = Boolean(menuSheet);
+    var menu = readObjects_(menuSheet, [
       "id", "name", "category", "description", "sellingPrice", "cogs",
       "costStatus", "isBestSeller", "isNew", "note", "active"
     ]).map(function (m) {
@@ -683,6 +740,23 @@ function doGet(e) {
       m.active = String(m.active).toLowerCase() !== "false";
       return m;
     });
+
+    var addonsSheet = ss.getSheetByName(SHEETS.ADDONS);
+    var addonsComplete = Boolean(addonsSheet);
+    var addons = [];
+    if (addonsSheet) {
+      addons = readObjects_(addonsSheet, ["id", "name", "price", "cogs", "active"])
+        .filter(function (a) { return String(a.active).toLowerCase() !== "false"; })
+        .map(function (a) {
+          return {
+            id: String(a.id || "").trim(),
+            name: String(a.name || "").trim(),
+            price: Math.max(0, Number(a.price || 0)),
+            cogs: Math.max(0, Number(a.cogs || 0))
+          };
+        })
+        .filter(function (a) { return a.id && a.name; });
+    }
 
     var employees = readObjects_(ss.getSheetByName(SHEETS.EMPLOYEES), [
       "id", "name", "role", "phone", "monthlySalary", "joiningDate", "status", "notes"
@@ -819,10 +893,13 @@ function doGet(e) {
         lockWindowMs: LOCK_WINDOW_MS,
         passwordConfigured: true,
         menu: menu,
+        addons: addons,
         employees: employees,
         sales: sales,
         expenses: expenses,
         attendance: attendance,
+        menuComplete: menuComplete,
+        addonsComplete: addonsComplete,
         salesComplete: salesComplete,
         expensesComplete: expensesComplete,
         attendanceComplete: attendanceComplete
@@ -873,10 +950,13 @@ function doGet(e) {
       lockWindowMs: LOCK_WINDOW_MS,
       passwordConfigured: true,
       menu: menu,
+      addons: addons,
       employees: employees,
       sales: sales,
       expenses: expenses,
       attendance: attendance,
+      menuComplete: menuComplete,
+      addonsComplete: addonsComplete,
       salesComplete: salesComplete,
       expensesComplete: expensesComplete,
       attendanceComplete: attendanceComplete,
@@ -963,6 +1043,24 @@ function doPost(e) {
       case "upsert_menu_item":
         upsertMenuItem_(ss, body.item);
         return jsonOut_({ ok: true, action: action, id: body.item.id });
+
+      case "delete_menu_item": {
+        var delMenuId = String(body.id || "").trim();
+        if (!delMenuId) throw new Error("Missing menu item id");
+        deleteRowById_(ensureMenuSheet_(ss, false), delMenuId);
+        return jsonOut_({ ok: true, action: action, id: delMenuId });
+      }
+
+      case "upsert_addon":
+        upsertAddon_(ss, body.addon);
+        return jsonOut_({ ok: true, action: action, id: body.addon && body.addon.id });
+
+      case "delete_addon": {
+        var delAddonId = String(body.id || "").trim();
+        if (!delAddonId) throw new Error("Missing addon id");
+        deleteRowById_(ensureAddOnsSheet_(ss, false), delAddonId);
+        return jsonOut_({ ok: true, action: action, id: delAddonId });
+      }
 
       case "upsert_employee":
         upsertEmployee_(ss, body.employee);
@@ -1140,12 +1238,14 @@ function upsertAttendance_(ss, att) {
 
 function upsertMenuItem_(ss, item) {
   if (!item || !item.id) throw new Error("Missing menu item id");
-  var sh = getOrCreateSheet_(ss, SHEETS.MENU);
-  var rowIdx = findRowById_(sh, String(item.id));
+  var cleanId = String(item.id).trim();
+  if (!cleanId) throw new Error("Missing menu item id");
+  var sh = ensureMenuSheet_(ss, false);
+  var rowIdx = findRowById_(sh, cleanId);
   var targetRow = rowIdx > 0 ? rowIdx : sh.getLastRow() + 1;
   var vals = [
-    String(item.id), String(item.name || ""), String(item.category || "Burgers"),
-    String(item.description || ""), Number(item.sellingPrice || 0), Number(item.cogs || 0),
+    cleanId, String(item.name || "").trim(), String(item.category || "Burgers").trim(),
+    String(item.description || "").trim(), Math.max(0, Number(item.sellingPrice || 0)), Math.max(0, Number(item.cogs || 0)),
     String(item.costStatus || "Estimated"), Boolean(item.isBestSeller), Boolean(item.isNew),
     String(item.note || ""), item.active !== false,
     "=E" + targetRow + "/(1+" + GST_RATE_DEFAULT + ")",
@@ -1156,6 +1256,30 @@ function upsertMenuItem_(ss, item) {
   sh.getRange(targetRow, 5, 1, 2).setNumberFormat("₹#,##0.00");
   sh.getRange(targetRow, 12, 1, 2).setNumberFormat("₹#,##0.00");
   sh.getRange(targetRow, 14, 1, 1).setNumberFormat("0.0%");
+}
+
+function upsertAddon_(ss, addon) {
+  if (!addon || !addon.id) throw new Error("Missing addon id");
+  var cleanId = String(addon.id).trim();
+  var cleanName = String(addon.name || "").trim();
+  if (!cleanId || !cleanName) throw new Error("Missing addon id or name");
+  var sh = ensureAddOnsSheet_(ss, false);
+  var rowIdx = findRowById_(sh, cleanId);
+  var targetRow = rowIdx > 0 ? rowIdx : sh.getLastRow() + 1;
+  var vals = [
+    cleanId,
+    cleanName,
+    Math.max(0, Number(addon.price || 0)),
+    Math.max(0, Number(addon.cogs || 0)),
+    addon.active !== false,
+    "=C" + targetRow + "/(1+" + GST_RATE_DEFAULT + ")",
+    "=F" + targetRow + "-D" + targetRow,
+    "=IF(F" + targetRow + ">0,D" + targetRow + "/F" + targetRow + ",0)"
+  ];
+  sh.getRange(targetRow, 1, 1, vals.length).setValues([vals]);
+  sh.getRange(targetRow, 3, 1, 2).setNumberFormat("₹#,##0.00");
+  sh.getRange(targetRow, 6, 1, 2).setNumberFormat("₹#,##0.00");
+  sh.getRange(targetRow, 8, 1, 1).setNumberFormat("0.0%");
 }
 
 function upsertEmployee_(ss, emp) {

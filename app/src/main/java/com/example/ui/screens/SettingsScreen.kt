@@ -120,6 +120,7 @@ fun SettingsScreen(
     var addingMenuItem by remember { mutableStateOf(false) }
     var editingAddon by remember { mutableStateOf<AddonOption?>(null) }
     var addingAddon by remember { mutableStateOf(false) }
+    var pendingDeleteMenuItem by remember { mutableStateOf<MenuItemEntity?>(null) }
     var pendingTestingRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     val dbConfigured = state.settings.appsScriptUrl.isNotBlank()
@@ -855,37 +856,66 @@ fun SettingsScreen(
                         modifier = Modifier.height(400.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(state.menuItems, key = { it.id }) { item ->
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                shadowElevation = 1.dp,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { editingMenuItem = item }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        if (state.menuItems.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    EntityImageThumbnail(
-                                        imagePath = item.imageUri,
-                                        contentDescription = item.name,
-                                        fallbackIcon = Icons.Rounded.Fastfood,
-                                        size = 44.dp,
-                                        cornerRadius = 10.dp
+                                    Text(
+                                        text = "No menu items yet. Tap Add Item to create your first dish.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(item.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
-                                        Text(
-                                            "${item.category} • COGS ${formatInr(item.cogs, true)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            }
+                        } else {
+                            items(state.menuItems, key = { it.id }) { item ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shadowElevation = 1.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { editingMenuItem = item }
+                                        .testTag("menu_editor_card_${item.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        EntityImageThumbnail(
+                                            imagePath = item.imageUri,
+                                            contentDescription = item.name,
+                                            fallbackIcon = Icons.Rounded.Fastfood,
+                                            size = 44.dp,
+                                            cornerRadius = 10.dp
                                         )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(item.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                            Text(
+                                                "${item.category} • COGS ${formatInr(item.cogs, true)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(formatInr(item.sellingPrice), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                        IconButton(
+                                            onClick = { pendingDeleteMenuItem = item },
+                                            modifier = Modifier.testTag("delete_menu_item_${item.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Delete ${item.name}",
+                                                tint = SmashingRed
+                                            )
+                                        }
                                     }
-                                    Text(formatInr(item.sellingPrice), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
                                 }
                             }
                         }
@@ -1031,12 +1061,50 @@ fun SettingsScreen(
                         editingMenuItem = null
                     }
                 },
+                onDelete = if (!isNew) {
+                    { pendingDeleteMenuItem = target }
+                } else null,
                 onCancel = {
                     addingMenuItem = false
                     editingMenuItem = null
                 }
             )
         }
+    }
+
+    if (pendingDeleteMenuItem != null) {
+        val itemToDelete = pendingDeleteMenuItem!!
+        AlertDialog(
+            onDismissRequest = { pendingDeleteMenuItem = null },
+            title = { Text("Delete ${itemToDelete.name}?") },
+            text = {
+                Text(
+                    "This removes ${itemToDelete.name} from the app menu and deletes its row from Menu_Catalog in Google Sheets. Past orders keep their original item names and totals.",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = SmashingRed, contentColor = PureWhite),
+                    onClick = {
+                        pendingDeleteMenuItem = null
+                        viewModel.deleteMenuItem(itemToDelete) {
+                            if (editingMenuItem?.id == itemToDelete.id) {
+                                editingMenuItem = null
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("confirm_delete_menu_item_button")
+                ) {
+                    Text("Delete Item", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteMenuItem = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (pendingTestingRelease != null) {
@@ -1077,6 +1145,7 @@ private fun MenuItemEditorSheetContent(
     isNew: Boolean,
     viewModel: MainViewModel,
     onSave: (MenuItemEntity) -> Unit,
+    onDelete: (() -> Unit)?,
     onCancel: () -> Unit
 ) {
     val categories = listOf("Burgers", "Frankies", "Sandwiches", "Fries", "Sides", "Drinks", "Meals")
@@ -1195,6 +1264,23 @@ private fun MenuItemEditorSheetContent(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
+
+        if (onDelete != null) {
+            OutlinedButton(
+                onClick = onDelete,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = SmashingRed),
+                border = BorderStroke(1.dp, SmashingRed.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("menu_item_editor_delete_button")
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Delete Item", fontWeight = FontWeight.Bold)
+            }
+        }
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
