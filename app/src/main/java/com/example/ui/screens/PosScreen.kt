@@ -185,6 +185,8 @@ fun PosScreen(
                     onRemove = { viewModel.decrementCartItem(it.id) },
                     searchTestTag = "pos_search_input",
                     catTagPrefix = "pos_cat_",
+                    bestSellerIds = state.bestSellerIds,
+                    soldQtyByItemId = state.soldQtyByItemId,
                     bottomPadding = if (state.cartTotalQty > 0) 108.dp else 20.dp,
                     modifier = Modifier.weight(1f)
                 )
@@ -296,18 +298,29 @@ internal fun MenuItemPickerSection(
     onRemove: (MenuItemEntity) -> Unit,
     searchTestTag: String,
     catTagPrefix: String,
+    bestSellerIds: Set<String>? = null,
+    soldQtyByItemId: Map<String, Int> = emptyMap(),
     horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp,
     bottomPadding: androidx.compose.ui.unit.Dp = 16.dp,
     modifier: Modifier = Modifier
 ) {
-    val filtered = remember(menuItems, selectedCategory, searchQuery) {
-        menuItems.filter { item ->
+    val effectiveBestSellers = remember(menuItems, bestSellerIds) {
+        bestSellerIds ?: menuItems.filter { it.isBestSeller }.map { it.id }.toSet()
+    }
+    val filtered = remember(menuItems, selectedCategory, searchQuery, effectiveBestSellers, soldQtyByItemId) {
+        val matched = menuItems.filter { item ->
             val matchesCat = selectedCategory == "All" || item.category == selectedCategory
             val matchesSearch = searchQuery.isBlank() ||
                 item.name.contains(searchQuery, ignoreCase = true) ||
                 item.description.contains(searchQuery, ignoreCase = true)
             matchesCat && matchesSearch
         }
+        matched.sortedWith(
+            compareBy<MenuItemEntity> { it.category }
+                .thenBy { if (it.id in effectiveBestSellers) 0 else 1 }
+                .thenByDescending { soldQtyByItemId[it.id] ?: 0 }
+                .thenBy { it.name.lowercase() }
+        )
     }
     Column(modifier = modifier) {
         OutlinedTextField(
@@ -367,6 +380,8 @@ internal fun MenuItemPickerSection(
                 MenuPosCard(
                     item = item,
                     qty = qtyForItem(item.id),
+                    isBestSeller = item.id in effectiveBestSellers,
+                    soldCount = soldQtyByItemId[item.id] ?: 0,
                     gstInclusive = gstInclusive,
                     gstRate = gstRate,
                     onAdd = { onAdd(item) },
@@ -397,6 +412,8 @@ internal fun MenuItemPickerSection(
 internal fun MenuPosCard(
     item: MenuItemEntity,
     qty: Int,
+    isBestSeller: Boolean = item.isBestSeller,
+    soldCount: Int = 0,
     gstInclusive: Boolean,
     gstRate: Double,
     onAdd: () -> Unit,
@@ -441,11 +458,15 @@ internal fun MenuPosCard(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (item.isBestSeller || item.isNew) {
+                if (isBestSeller || item.isNew) {
                     Spacer(modifier = Modifier.height(5.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (item.isBestSeller) {
-                            StatusPill("BEST SELLER", SmashingRedSoft, SmashingRed)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (isBestSeller) {
+                            val badgeLabel = if (soldCount > 0) "BEST SELLER • $soldCount sold" else "BEST SELLER"
+                            StatusPill(badgeLabel, SmashingRedSoft, SmashingRed)
                         }
                         if (item.isNew) {
                             StatusPill("NEW", SmashingOrangeSoft, SmashingOrange)

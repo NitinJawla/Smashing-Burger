@@ -878,6 +878,8 @@ private fun EditOrderSheetContent(
                 },
                 searchTestTag = "edit_order_menu_search",
                 catTagPrefix = "edit_order_cat_",
+                bestSellerIds = state.bestSellerIds,
+                soldQtyByItemId = state.soldQtyByItemId,
                 horizontalPadding = 0.dp,
                 bottomPadding = 12.dp,
                 modifier = Modifier

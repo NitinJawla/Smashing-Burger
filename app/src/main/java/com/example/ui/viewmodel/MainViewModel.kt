@@ -33,6 +33,7 @@ import com.example.data.repository.toggleCartLineUnitAddon
 import com.example.util.AppIconManager
 import com.example.util.AppIconOption
 import com.example.util.AttendanceUtils
+import com.example.util.BestSellerCalculator
 import com.example.util.EditLockPolicy
 import com.example.util.EntryLockedException
 import com.example.util.EscPosPrinterManager
@@ -101,7 +102,9 @@ data class MainUiState(
     val pendingSyncOpsCount: Int = 0,
     val timeframe: DashboardTimeframe = DashboardTimeframe.THIS_MONTH,
     val updateCheckState: UpdateCheckState = UpdateCheckState.Idle,
-    val downloadState: DownloadProgressState = DownloadProgressState.Idle
+    val downloadState: DownloadProgressState = DownloadProgressState.Idle,
+    val bestSellerIds: Set<String> = emptySet(),
+    val soldQtyByItemId: Map<String, Int> = emptyMap()
 ) {
     val isTestingMode: Boolean get() = appMode == AppMode.TESTING
 
@@ -235,13 +238,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repo.expenses,
                 repo.pendingSyncOpsCount
             ) { menu, emp, sales, exp, pendingOps ->
+                val bestSellerResult = BestSellerCalculator.compute(menu, sales)
                 MainUiState(
                     appMode = mode,
                     menuItems = menu,
                     employees = emp,
                     salesOrders = sales,
                     expenses = exp,
-                    pendingSyncOpsCount = pendingOps
+                    pendingSyncOpsCount = pendingOps,
+                    bestSellerIds = bestSellerResult.bestSellerIds,
+                    soldQtyByItemId = bestSellerResult.soldQtyByItemId
                 )
             },
             combine(

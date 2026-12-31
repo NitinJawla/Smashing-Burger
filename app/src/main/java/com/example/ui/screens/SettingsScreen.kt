@@ -1020,7 +1020,7 @@ private fun MenuItemEditorSheetContent(
             FilterChip(
                 selected = isBestSeller,
                 onClick = { isBestSeller = !isBestSeller },
-                label = { Text("Best Seller", fontWeight = FontWeight.SemiBold) },
+                label = { Text("Default Best Seller", fontWeight = FontWeight.SemiBold) },
                 colors = FilterChipDefaults.filterChipColors(
                     selectedContainerColor = SmashingRed,
                     selectedLabelColor = PureWhite
@@ -1036,6 +1036,11 @@ private fun MenuItemEditorSheetContent(
                 )
             )
         }
+        Text(
+            text = "Live sales auto-crown the top-selling item in each category as Best Seller; this flag is only used when a category has no sales yet.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             OutlinedButton(
