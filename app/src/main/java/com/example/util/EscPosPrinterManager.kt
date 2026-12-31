@@ -184,8 +184,9 @@ object EscPosPrinterManager {
                     val amt = formatMoney(it.unitPrice * it.qty)
                     line(twoCol(label.take(cols - amt.length - 1), amt, cols))
                 }
-                if (it.extraCheese) line("  + Extra Cheese")
-                if (it.makeSpicier) line("  + Make Spicier")
+                for (addonName in it.addons) {
+                    line("  + ${toAscii(addonName)}")
+                }
             }
 
             line(repeat('-', cols))
@@ -253,8 +254,9 @@ object EscPosPrinterManager {
                 write(CMD_SIZE_DOUBLE_H)
                 wrapText("${it.qty} x ${toAscii(it.name)}", cols).forEach { line(it) }
                 write(CMD_SIZE_NORMAL)
-                if (it.extraCheese) line("   >> ADD EXTRA CHEESE")
-                if (it.makeSpicier) line("   >> MAKE SPICIER")
+                for (addonName in it.addons) {
+                    line("   >> ADD ${toAscii(addonName).uppercase(Locale.US)}")
+                }
             }
             write(CMD_BOLD_OFF)
 
@@ -327,8 +329,7 @@ object EscPosPrinterManager {
         val name: String,
         val qty: Int,
         val unitPrice: Double,
-        val extraCheese: Boolean,
-        val makeSpicier: Boolean
+        val addons: List<String>
     )
 
     private fun parseReceiptItems(itemsJson: String): List<ReceiptLine> {
@@ -337,13 +338,24 @@ object EscPosPrinterManager {
             val arr = JSONArray(itemsJson)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
+                val addonNames = mutableListOf<String>()
+                val addonsArr = o.optJSONArray("addons")
+                if (addonsArr != null) {
+                    for (j in 0 until addonsArr.length()) {
+                        val ao = addonsArr.optJSONObject(j) ?: continue
+                        val name = ao.optString("name", "").trim()
+                        if (name.isNotBlank()) addonNames.add(name)
+                    }
+                } else {
+                    if (o.optBoolean("extraCheese", false)) addonNames.add("Extra Cheese")
+                    if (o.optBoolean("makeSpicier", false)) addonNames.add("Make Spicier")
+                }
                 list.add(
                     ReceiptLine(
                         name = o.optString("name", "Item"),
                         qty = o.optInt("qty", 1),
                         unitPrice = o.optDouble("unitPrice", 0.0),
-                        extraCheese = o.optBoolean("extraCheese", false),
-                        makeSpicier = o.optBoolean("makeSpicier", false)
+                        addons = addonNames
                     )
                 )
             }

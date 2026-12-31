@@ -1,5 +1,6 @@
 package com.example.data.repository
 
+import com.example.data.local.AddonOption
 import com.example.data.local.AppDao
 import com.example.data.local.AppSettings
 import com.example.data.local.AttendanceEntity
@@ -60,23 +61,45 @@ data class CartLine(
     val menuItem: MenuItemEntity,
     val qty: Int,
     val extraCheese: Boolean = false,
-    val makeSpicier: Boolean = false
+    val makeSpicier: Boolean = false,
+    val selectedAddons: List<AddonOption> = emptyList()
 ) {
+    /**
+     * Unified add-on list: uses [selectedAddons] when explicitly set (or when legacy
+     * booleans are false); falls back seamlessly to default Cheese/Spicier for old orders.
+     */
+    val effectiveAddons: List<AddonOption>
+        get() {
+            if (selectedAddons.isNotEmpty()) return selectedAddons
+            return buildList {
+                if (extraCheese) add(AddonOption.DEFAULTS[0])
+                if (makeSpicier) add(AddonOption.DEFAULTS[1])
+            }
+        }
+
+    val addonSignature: String
+        get() = effectiveAddons.map { it.id }.sorted().joinToString("|")
+
     val addOnUnitPrice: Double
-        get() = (if (extraCheese) 20.0 else 0.0) + (if (makeSpicier) 20.0 else 0.0)
+        get() = effectiveAddons.sumOf { it.price }
 
     val addOnUnitCogs: Double
-        get() = (if (extraCheese) 8.0 else 0.0) + (if (makeSpicier) 2.5 else 0.0)
+        get() = effectiveAddons.sumOf { it.cogs }
 
     val unitPrice: Double get() = menuItem.sellingPrice + addOnUnitPrice
     val unitCogs: Double get() = menuItem.cogs + addOnUnitCogs
     val lineTotal: Double get() = unitPrice * qty
     val lineCogs: Double get() = unitCogs * qty
 
-    fun addonTags(): String = buildList {
-        if (extraCheese) add("+Cheese")
-        if (makeSpicier) add("Spicier")
-    }.joinToString(", ")
+    fun hasAddon(addonId: String): Boolean = effectiveAddons.any { it.id == addonId }
+
+    fun addonTags(): String = effectiveAddons.joinToString(", ") { addon ->
+        when {
+            addon.id == AddonOption.ID_EXTRA_CHEESE && addon.name.equals("Extra Cheese", ignoreCase = true) -> "+Cheese"
+            addon.id == AddonOption.ID_MAKE_SPICIER && addon.name.equals("Make Spicier", ignoreCase = true) -> "Spicier"
+            else -> "+${addon.name}"
+        }
+    }
 }
 
 fun formatOrderSummary(lines: List<CartLine>): String =
@@ -87,9 +110,7 @@ fun formatOrderSummary(lines: List<CartLine>): String =
     }
 
 /**
- * Toggles add-ons for a single unit inside a grouped [CartLine].
- * When [CartLine.qty] > 1, splits 1 unit out with the new add-on combination
- * and merges into any matching existing line so cart totals & KOT stay exact.
+ * Toggles a legacy Cheese/Spicier add-on for a single unit inside a grouped [CartLine].
  */
 fun toggleCartLineUnitAddon(
     lines: List<CartLine>,
@@ -104,19 +125,71 @@ fun toggleCartLineUnitAddon(
     val nextSpicy = spicy ?: target.makeSpicier
     if (nextCheese == target.extraCheese && nextSpicy == target.makeSpicier) return lines
 
+    val updatedAddons = target.effectiveAddons.toMutableList().apply {
+        removeAll { it.id == AddonOption.ID_EXTRA_CHEESE || it.id == AddonOption.ID_MAKE_SPICIER }
+        if (nextCheese) add(AddonOption.DEFAULTS[0])
+        if (nextSpicy) add(AddonOption.DEFAULTS[1])
+    }
+    return applyUpdatedUnitAddons(
+        lines = lines,
+        lineIndex = lineIndex,
+        unitIndex = unitIndex,
+        nextAddons = updatedAddons,
+        nextCheese = nextCheese,
+        nextSpicy = nextSpicy
+    )
+}
+
+/**
+ * Toggles any configurable [AddonOption] for a single unit inside a grouped [CartLine].
+ * When [CartLine.qty] > 1, splits 1 unit out and merges into any matching line.
+ */
+fun toggleCartLineUnitCustomAddon(
+    lines: List<CartLine>,
+    lineIndex: Int,
+    unitIndex: Int = 0,
+    addon: AddonOption
+): List<CartLine> {
+    if (lineIndex !in lines.indices) return lines
+    val target = lines[lineIndex]
+    val current = target.effectiveAddons.toMutableList()
+    val existingIdx = current.indexOfFirst { it.id == addon.id }
+    if (existingIdx >= 0) current.removeAt(existingIdx) else current.add(addon)
+
+    val nextCheese = current.any { it.id == AddonOption.ID_EXTRA_CHEESE }
+    val nextSpicy = current.any { it.id == AddonOption.ID_MAKE_SPICIER }
+    return applyUpdatedUnitAddons(
+        lines = lines,
+        lineIndex = lineIndex,
+        unitIndex = unitIndex,
+        nextAddons = current,
+        nextCheese = nextCheese,
+        nextSpicy = nextSpicy
+    )
+}
+
+private fun applyUpdatedUnitAddons(
+    lines: List<CartLine>,
+    lineIndex: Int,
+    unitIndex: Int,
+    nextAddons: List<AddonOption>,
+    nextCheese: Boolean,
+    nextSpicy: Boolean
+): List<CartLine> {
+    val target = lines[lineIndex]
     val result = lines.toMutableList()
     val updatedUnit = target.copy(
         qty = 1,
         extraCheese = nextCheese,
-        makeSpicier = nextSpicy
+        makeSpicier = nextSpicy,
+        selectedAddons = nextAddons.sortedBy { it.id }
     )
+    val updatedSig = updatedUnit.addonSignature
 
     if (target.qty <= 1) {
         result.removeAt(lineIndex)
         val mergeIdx = result.indexOfFirst {
-            it.menuItem.id == updatedUnit.menuItem.id &&
-                it.extraCheese == updatedUnit.extraCheese &&
-                it.makeSpicier == updatedUnit.makeSpicier
+            it.menuItem.id == updatedUnit.menuItem.id && it.addonSignature == updatedSig
         }
         if (mergeIdx >= 0) {
             result[mergeIdx] = result[mergeIdx].copy(qty = result[mergeIdx].qty + 1)
@@ -126,9 +199,7 @@ fun toggleCartLineUnitAddon(
     } else {
         result[lineIndex] = target.copy(qty = target.qty - 1)
         val mergeIdx = result.indexOfFirst {
-            it.menuItem.id == updatedUnit.menuItem.id &&
-                it.extraCheese == updatedUnit.extraCheese &&
-                it.makeSpicier == updatedUnit.makeSpicier
+            it.menuItem.id == updatedUnit.menuItem.id && it.addonSignature == updatedSig
         }
         if (mergeIdx >= 0) {
             result[mergeIdx] = result[mergeIdx].copy(qty = result[mergeIdx].qty + 1)
@@ -205,12 +276,42 @@ class SmashingRepository(
                     sellingPrice = o.optDouble("unitPrice", 0.0),
                     cogs = o.optDouble("unitCogs", 0.0)
                 )
+                val parsedAddons = mutableListOf<AddonOption>()
+                val addonsArr = o.optJSONArray("addons")
+                if (addonsArr != null) {
+                    for (j in 0 until addonsArr.length()) {
+                        val ao = addonsArr.optJSONObject(j) ?: continue
+                        val aid = ao.optString("id", "").trim()
+                        val aname = ao.optString("name", "").trim()
+                        if (aid.isNotBlank() && aname.isNotBlank()) {
+                            parsedAddons.add(
+                                AddonOption(
+                                    id = aid,
+                                    name = aname,
+                                    price = ao.optDouble("price", 0.0).coerceAtLeast(0.0),
+                                    cogs = ao.optDouble("cogs", 0.0).coerceAtLeast(0.0)
+                                )
+                            )
+                        }
+                    }
+                }
+                val legacyCheese = o.optBoolean("extraCheese", false)
+                val legacySpicy = o.optBoolean("makeSpicier", false)
+                val finalAddons = if (parsedAddons.isNotEmpty()) {
+                    parsedAddons
+                } else {
+                    buildList {
+                        if (legacyCheese) add(AddonOption.DEFAULTS[0])
+                        if (legacySpicy) add(AddonOption.DEFAULTS[1])
+                    }
+                }
                 result.add(
                     CartLine(
                         menuItem = menuItem,
                         qty = o.optInt("qty", 1),
-                        extraCheese = o.optBoolean("extraCheese", false),
-                        makeSpicier = o.optBoolean("makeSpicier", false)
+                        extraCheese = finalAddons.any { it.id == AddonOption.ID_EXTRA_CHEESE },
+                        makeSpicier = finalAddons.any { it.id == AddonOption.ID_MAKE_SPICIER },
+                        selectedAddons = finalAddons
                     )
                 )
             }
@@ -221,14 +322,25 @@ class SmashingRepository(
     private fun serializeCartLines(cartLines: List<CartLine>): String {
         val itemsArray = JSONArray()
         for (line in cartLines) {
+            val effective = line.effectiveAddons
             itemsArray.put(JSONObject().apply {
                 put("id", line.menuItem.id)
                 put("name", line.menuItem.name)
                 put("qty", line.qty)
                 put("unitPrice", line.unitPrice)
                 put("unitCogs", line.unitCogs)
-                put("extraCheese", line.extraCheese)
-                put("makeSpicier", line.makeSpicier)
+                put("extraCheese", effective.any { it.id == AddonOption.ID_EXTRA_CHEESE })
+                put("makeSpicier", effective.any { it.id == AddonOption.ID_MAKE_SPICIER })
+                put("addons", JSONArray().apply {
+                    for (a in effective) {
+                        put(JSONObject().apply {
+                            put("id", a.id)
+                            put("name", a.name)
+                            put("price", a.price)
+                            put("cogs", a.cogs)
+                        })
+                    }
+                })
             })
         }
         return itemsArray.toString()
@@ -1090,4 +1202,5 @@ class SmashingRepository(
     suspend fun saveInstalledLiveTag(tag: String) = settingsStore.saveInstalledLiveTag(tag)
     suspend fun saveInstalledTestingTag(tag: String) = settingsStore.saveInstalledTestingTag(tag)
     suspend fun saveSelectedIconId(iconId: String) = settingsStore.saveSelectedIconId(iconId)
+    suspend fun saveAddons(addons: List<AddonOption>) = settingsStore.saveAddons(addons)
 }

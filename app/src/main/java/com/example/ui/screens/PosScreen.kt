@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -69,6 +71,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.local.AddonOption
 import com.example.data.local.MenuItemEntity
 import com.example.data.repository.CartLine
 import com.example.data.repository.SmashingRepository
@@ -609,14 +612,15 @@ private fun CheckoutBottomSheetContent(
         ) {
             itemsIndexed(
                 items = state.cart,
-                key = { idx, it -> "${it.menuItem.id}_${it.extraCheese}_${it.makeSpicier}_$idx" }
+                key = { idx, it -> "${it.menuItem.id}_${it.addonSignature}_$idx" }
             ) { _, line ->
                 CartLineCustomizationCard(
                     line = line,
+                    availableAddons = state.settings.addons,
                     onDecrement = { viewModel.updateCartLineQty(line, -1) },
                     onIncrement = { viewModel.updateCartLineQty(line, 1) },
-                    onToggleUnitAddon = { unitIdx, cheese, spicy ->
-                        viewModel.toggleLineUnitAddon(line, unitIdx, cheese = cheese, spicy = spicy)
+                    onToggleCustomAddon = { unitIdx, addon ->
+                        viewModel.toggleLineUnitCustomAddon(line, unitIdx, addon)
                     },
                     showLineTotal = true,
                     tagPrefix = "checkout_line"
@@ -793,16 +797,23 @@ private fun CheckoutBottomSheetContent(
 @Composable
 internal fun CartLineCustomizationCard(
     line: CartLine,
+    availableAddons: List<AddonOption>,
     onDecrement: () -> Unit,
     onIncrement: () -> Unit,
-    onToggleUnitAddon: (unitIndex: Int, cheese: Boolean?, spicy: Boolean?) -> Unit,
-    showLineTotal: Boolean = true,
+    onToggleCustomAddon: (unitIndex: Int, addon: AddonOption) -> Unit,
+    showLineTotal: Boolean,
     tagPrefix: String = "cart_line",
     modifier: Modifier = Modifier
 ) {
-    val hasAddons = line.extraCheese || line.makeSpicier
-    var showAllUnits by remember(line.menuItem.id, line.extraCheese, line.makeSpicier) { mutableStateOf(false) }
-    val addonTag = remember(line.extraCheese, line.makeSpicier) { line.addonTags() }
+    val activeAddons = line.effectiveAddons
+    val hasAddons = activeAddons.isNotEmpty()
+    val lineSig = line.addonSignature
+    var showAllUnits by remember(line.menuItem.id, lineSig) { mutableStateOf(false) }
+    val addonTag = remember(lineSig, activeAddons) { line.addonTags() }
+    val chipAddons = remember(availableAddons, activeAddons) {
+        val extras = activeAddons.filter { sel -> availableAddons.none { it.id == sel.id } }
+        availableAddons + extras
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -840,7 +851,7 @@ internal fun CartLineCustomizationCard(
                         }
                     }
                     Text(
-                        text = if (line.qty > 1) {
+                        text = if (line.qty > 1 && chipAddons.isNotEmpty()) {
                             "${formatInr(line.unitPrice)} ea • Customize each below"
                         } else {
                             "${formatInr(line.unitPrice)} ea"
@@ -870,61 +881,61 @@ internal fun CartLineCustomizationCard(
                 }
             }
 
-            if (line.qty <= 1) {
-                AddonChipRow(
-                    extraCheese = line.extraCheese,
-                    makeSpicier = line.makeSpicier,
-                    onToggleCheese = { onToggleUnitAddon(0, !line.extraCheese, null) },
-                    onToggleSpicy = { onToggleUnitAddon(0, null, !line.makeSpicier) },
-                    tagPrefix = "${tagPrefix}_${line.menuItem.id}_u0"
-                )
-            } else {
-                Spacer(modifier = Modifier.height(6.dp))
-                val visibleCount = if (line.qty <= 4 || showAllUnits) line.qty else 2
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = GlassHighlight.copy(alpha = 0.72f),
-                    border = BorderStroke(0.6.dp, SmashingAmber.copy(alpha = 0.28f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+            if (chipAddons.isNotEmpty()) {
+                if (line.qty <= 1) {
+                    AddonChipRow(
+                        availableAddons = chipAddons,
+                        selectedAddonIds = activeAddons.map { it.id }.toSet(),
+                        onToggleAddon = { addon -> onToggleCustomAddon(0, addon) },
+                        tagPrefix = "${tagPrefix}_${line.menuItem.id}_u0"
+                    )
+                } else {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    val visibleCount = if (line.qty <= 4 || showAllUnits) line.qty else 2
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = GlassHighlight,
+                        border = BorderStroke(0.6.dp, SmashingAmber.copy(alpha = 0.28f)),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        for (unitIdx in 0 until visibleCount) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "#${unitIdx + 1}",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = GlassInkSecondary,
-                                    modifier = Modifier.width(24.dp)
-                                )
-                                AddonChipRow(
-                                    extraCheese = line.extraCheese,
-                                    makeSpicier = line.makeSpicier,
-                                    onToggleCheese = { onToggleUnitAddon(unitIdx, !line.extraCheese, null) },
-                                    onToggleSpicy = { onToggleUnitAddon(unitIdx, null, !line.makeSpicier) },
-                                    tagPrefix = "${tagPrefix}_${line.menuItem.id}_u$unitIdx",
-                                    modifier = Modifier.weight(1f)
-                                )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            for (unitIdx in 0 until visibleCount) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "#${unitIdx + 1}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = GlassInkSecondary,
+                                        modifier = Modifier.width(24.dp)
+                                    )
+                                    AddonChipRow(
+                                        availableAddons = chipAddons,
+                                        selectedAddonIds = activeAddons.map { it.id }.toSet(),
+                                        onToggleAddon = { addon -> onToggleCustomAddon(unitIdx, addon) },
+                                        tagPrefix = "${tagPrefix}_${line.menuItem.id}_u$unitIdx",
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
-                        }
-                        if (line.qty > 4) {
-                            TextButton(
-                                onClick = { showAllUnits = !showAllUnits },
-                                modifier = Modifier
-                                    .align(Alignment.Start)
-                                    .testTag("${tagPrefix}_expand_${line.menuItem.id}")
-                            ) {
-                                Text(
-                                    text = if (showAllUnits) "Show less" else "Customize all ${line.qty} items",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = SmashingBlue
-                                )
+                            if (line.qty > 4) {
+                                TextButton(
+                                    onClick = { showAllUnits = !showAllUnits },
+                                    modifier = Modifier
+                                        .align(Alignment.Start)
+                                        .testTag("${tagPrefix}_expand_${line.menuItem.id}")
+                                ) {
+                                    Text(
+                                        text = if (showAllUnits) "Show less" else "Customize all ${line.qty} items",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = SmashingBlue
+                                    )
+                                }
                             }
                         }
                     }
@@ -934,48 +945,60 @@ internal fun CartLineCustomizationCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AddonChipRow(
-    extraCheese: Boolean,
-    makeSpicier: Boolean,
-    onToggleCheese: () -> Unit,
-    onToggleSpicy: () -> Unit,
+    availableAddons: List<AddonOption>,
+    selectedAddonIds: Set<String>,
+    onToggleAddon: (AddonOption) -> Unit,
     tagPrefix: String,
     modifier: Modifier = Modifier
 ) {
-    Row(
+    FlowRow(
         modifier = modifier,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        FilterChip(
-            selected = extraCheese,
-            onClick = onToggleCheese,
-            label = { Text("+Cheese ₹20", style = MaterialTheme.typography.labelSmall) },
-            leadingIcon = if (extraCheese) {
-                { Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(14.dp)) }
-            } else null,
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = SmashingAmber,
-                selectedLabelColor = SmashingAmberInk,
-                selectedLeadingIconColor = SmashingAmberInk
-            ),
-            modifier = Modifier.testTag("${tagPrefix}_cheese")
-        )
-        FilterChip(
-            selected = makeSpicier,
-            onClick = onToggleSpicy,
-            label = { Text("Spicier ₹20", style = MaterialTheme.typography.labelSmall) },
-            leadingIcon = if (makeSpicier) {
-                { Icon(Icons.Rounded.Whatshot, contentDescription = null, modifier = Modifier.size(14.dp)) }
-            } else null,
-            colors = FilterChipDefaults.filterChipColors(
-                selectedContainerColor = SmashingAmber,
-                selectedLabelColor = SmashingAmberInk,
-                selectedLeadingIconColor = SmashingAmberInk
-            ),
-            modifier = Modifier.testTag("${tagPrefix}_spicy")
-        )
+        availableAddons.forEach { addon ->
+            val selected = addon.id in selectedAddonIds
+            val tagSuffix = when (addon.id) {
+                AddonOption.ID_EXTRA_CHEESE -> "cheese"
+                AddonOption.ID_MAKE_SPICIER -> "spicy"
+                else -> addon.id.lowercase()
+            }
+            val priceLabel = if (addon.price % 1.0 == 0.0) {
+                "₹${addon.price.toInt()}"
+            } else {
+                formatInr(addon.price, true)
+            }
+            val chipLabel = if (addon.id == AddonOption.ID_EXTRA_CHEESE && addon.name.equals("Extra Cheese", ignoreCase = true)) {
+                "+Cheese $priceLabel"
+            } else if (addon.id == AddonOption.ID_MAKE_SPICIER && addon.name.equals("Make Spicier", ignoreCase = true)) {
+                "Spicier $priceLabel"
+            } else {
+                "+${addon.name} $priceLabel"
+            }
+            FilterChip(
+                selected = selected,
+                onClick = { onToggleAddon(addon) },
+                label = { Text(chipLabel, style = MaterialTheme.typography.labelSmall) },
+                leadingIcon = if (selected) {
+                    {
+                        Icon(
+                            if (addon.id == AddonOption.ID_MAKE_SPICIER) Icons.Rounded.Whatshot else Icons.Rounded.Star,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                } else null,
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = SmashingAmber,
+                    selectedLabelColor = SmashingAmberInk,
+                    selectedLeadingIconColor = SmashingAmberInk
+                ),
+                modifier = Modifier.testTag("${tagPrefix}_$tagSuffix")
+            )
+        }
     }
 }
 

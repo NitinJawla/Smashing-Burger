@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Fastfood
@@ -45,6 +46,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -71,6 +73,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.AppConfig
+import com.example.data.local.AddonOption
 import com.example.data.local.MenuItemEntity
 import com.example.data.remote.DownloadProgressState
 import com.example.data.remote.GitHubReleaseInfo
@@ -112,8 +115,11 @@ fun SettingsScreen(
         mutableStateOf(state.settings.monthlyLabourBudget.toInt().toString())
     }
     var showMenuEditor by remember { mutableStateOf(false) }
+    var menuEditorTab by remember { mutableStateOf("ITEMS") }
     var editingMenuItem by remember { mutableStateOf<MenuItemEntity?>(null) }
     var addingMenuItem by remember { mutableStateOf(false) }
+    var editingAddon by remember { mutableStateOf<AddonOption?>(null) }
+    var addingAddon by remember { mutableStateOf(false) }
     var pendingTestingRelease by remember { mutableStateOf<GitHubReleaseInfo?>(null) }
 
     val dbConfigured = state.settings.appsScriptUrl.isNotBlank()
@@ -410,9 +416,9 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Menu Items, Photos & COGS", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+                        Text("Menu Items, Add-Ons & COGS", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                         Text(
-                            "Add new items, update photos, selling prices, or recipe costs.",
+                            "${state.menuItems.size} items • ${state.settings.addons.size} add-ons. Add, edit, or delete anytime.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -796,58 +802,204 @@ fun SettingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text("Menu Editor", style = MaterialTheme.typography.headlineMedium)
-                    Button(
-                        onClick = { addingMenuItem = true },
-                        colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.testTag("add_menu_item_button")
-                    ) {
-                        Icon(Icons.Rounded.Add, contentDescription = "Add menu item", modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Item", fontWeight = FontWeight.Bold)
+                    if (menuEditorTab == "ITEMS") {
+                        Button(
+                            onClick = { addingMenuItem = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("add_menu_item_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add menu item", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add Item", fontWeight = FontWeight.Bold)
+                        }
+                    } else {
+                        Button(
+                            onClick = { addingAddon = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.testTag("add_addon_button")
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = "Add add-on", modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Add Add-On", fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyColumn(
-                    modifier = Modifier.height(400.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(state.menuItems, key = { it.id }) { item ->
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.surface,
-                            shadowElevation = 1.dp,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { editingMenuItem = item }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = menuEditorTab == "ITEMS",
+                        onClick = { menuEditorTab = "ITEMS" },
+                        label = { Text("Menu Items (${state.menuItems.size})", fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SmashingAmber,
+                            selectedLabelColor = SmashingAmberInk
+                        ),
+                        modifier = Modifier.testTag("menu_editor_tab_items")
+                    )
+                    FilterChip(
+                        selected = menuEditorTab == "ADDONS",
+                        onClick = { menuEditorTab = "ADDONS" },
+                        label = { Text("Add-Ons (${state.settings.addons.size})", fontWeight = FontWeight.Bold) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SmashingAmber,
+                            selectedLabelColor = SmashingAmberInk
+                        ),
+                        modifier = Modifier.testTag("menu_editor_tab_addons")
+                    )
+                }
+                Spacer(modifier = Modifier.height(10.dp))
+                if (menuEditorTab == "ITEMS") {
+                    LazyColumn(
+                        modifier = Modifier.height(400.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(state.menuItems, key = { it.id }) { item ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                shadowElevation = 1.dp,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { editingMenuItem = item }
                             ) {
-                                EntityImageThumbnail(
-                                    imagePath = item.imageUri,
-                                    contentDescription = item.name,
-                                    fallbackIcon = Icons.Rounded.Fastfood,
-                                    size = 44.dp,
-                                    cornerRadius = 10.dp
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(item.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    EntityImageThumbnail(
+                                        imagePath = item.imageUri,
+                                        contentDescription = item.name,
+                                        fallbackIcon = Icons.Rounded.Fastfood,
+                                        size = 44.dp,
+                                        cornerRadius = 10.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(item.name, style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                        Text(
+                                            "${item.category} • COGS ${formatInr(item.cogs, true)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(formatInr(item.sellingPrice), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.height(400.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.settings.addons.isEmpty()) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
                                     Text(
-                                        "${item.category} • COGS ${formatInr(item.cogs, true)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        text = "No add-ons configured. Tap Add Add-On to create options like Extra Patty, Cheese Slice, or Peri Peri Dip.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(16.dp)
                                     )
                                 }
-                                Text(formatInr(item.sellingPrice), style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        } else {
+                            items(state.settings.addons, key = { it.id }) { addon ->
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    shadowElevation = 1.dp,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { editingAddon = addon }
+                                        .testTag("addon_card_${addon.id}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 14.dp, end = 4.dp, top = 8.dp, bottom = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = addon.name,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = "COGS ${formatInr(addon.cogs, true)}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Text(
+                                            text = "+${formatInr(addon.price, true)}",
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        IconButton(
+                                            onClick = { viewModel.deleteAddon(addon.id) },
+                                            modifier = Modifier.testTag("delete_addon_${addon.id}")
+                                        ) {
+                                            Icon(
+                                                Icons.Rounded.Delete,
+                                                contentDescription = "Delete ${addon.name}",
+                                                tint = SmashingRed
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    if (addingAddon || editingAddon != null) {
+        val isNewAddon = editingAddon == null
+        val targetAddon = editingAddon ?: AddonOption(
+            id = "ADD_${UUID.randomUUID().toString().take(6).uppercase()}",
+            name = "",
+            price = 20.0,
+            cogs = 5.0
+        )
+        ModalBottomSheet(
+            onDismissRequest = {
+                addingAddon = false
+                editingAddon = null
+            },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            AddonEditorSheetContent(
+                initial = targetAddon,
+                isNew = isNewAddon,
+                onSave = { updated ->
+                    viewModel.saveAddon(updated) {
+                        addingAddon = false
+                        editingAddon = null
+                    }
+                },
+                onDelete = if (!isNewAddon) {
+                    {
+                        viewModel.deleteAddon(targetAddon.id)
+                        addingAddon = false
+                        editingAddon = null
+                    }
+                } else null,
+                onCancel = {
+                    addingAddon = false
+                    editingAddon = null
+                }
+            )
         }
     }
 
@@ -1073,6 +1225,123 @@ private fun MenuItemEditorSheetContent(
                 colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
                 modifier = Modifier.weight(1f).height(50.dp).testTag("save_menu_item_button")
             ) { Text("Save Item", fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+private fun AddonEditorSheetContent(
+    initial: AddonOption,
+    isNew: Boolean,
+    onSave: (AddonOption) -> Unit,
+    onDelete: (() -> Unit)?,
+    onCancel: () -> Unit
+) {
+    var name by remember(initial.id) { mutableStateOf(initial.name) }
+    var priceText by remember(initial.id) {
+        mutableStateOf(
+            if (initial.price % 1.0 == 0.0) initial.price.toInt().toString()
+            else String.format(Locale.US, "%.2f", initial.price)
+        )
+    }
+    var cogsText by remember(initial.id) {
+        mutableStateOf(
+            if (initial.cogs % 1.0 == 0.0) initial.cogs.toInt().toString()
+            else String.format(Locale.US, "%.2f", initial.cogs)
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 20.dp)
+            .padding(bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            text = if (isNew) "Add Add-On" else "Edit ${initial.name}",
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+
+        OutlinedTextField(
+            value = name,
+            onValueChange = { name = it },
+            label = { Text("Add-On Name") },
+            placeholder = { Text("e.g., Extra Patty, Cheese Slice") },
+            singleLine = true,
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("addon_name_input")
+        )
+
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = priceText,
+                onValueChange = { priceText = it },
+                label = { Text("Extra Price (₹)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("addon_price_input")
+            )
+            OutlinedTextField(
+                value = cogsText,
+                onValueChange = { cogsText = it },
+                label = { Text("Direct COGS (₹)") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("addon_cogs_input")
+            )
+        }
+
+        if (onDelete != null) {
+            OutlinedButton(
+                onClick = onDelete,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = SmashingRed),
+                border = BorderStroke(1.dp, SmashingRed.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("addon_editor_delete_button")
+            ) {
+                Icon(Icons.Rounded.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Delete Add-On", fontWeight = FontWeight.Bold)
+            }
+        }
+
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.weight(1f).height(50.dp)
+            ) { Text("Cancel", fontWeight = FontWeight.Bold) }
+            Button(
+                onClick = {
+                    if (name.isNotBlank()) {
+                        onSave(
+                            initial.copy(
+                                name = name.trim(),
+                                price = (priceText.toDoubleOrNull() ?: initial.price).coerceAtLeast(0.0),
+                                cogs = (cogsText.toDoubleOrNull() ?: initial.cogs).coerceAtLeast(0.0)
+                            )
+                        )
+                    }
+                },
+                enabled = name.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SmashingAmber, contentColor = SmashingAmberInk),
+                modifier = Modifier.weight(1f).height(50.dp).testTag("save_addon_button")
+            ) { Text("Save Add-On", fontWeight = FontWeight.Bold) }
         }
     }
 }

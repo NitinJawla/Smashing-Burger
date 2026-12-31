@@ -15,8 +15,63 @@ import com.example.data.remote.ReleaseVersionHelper
 import com.example.data.remote.UpdateChannel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
 
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "smashing_settings")
+
+data class AddonOption(
+    val id: String,
+    val name: String,
+    val price: Double,
+    val cogs: Double
+) {
+    companion object {
+        const val ID_EXTRA_CHEESE = "ADD_CHEESE"
+        const val ID_MAKE_SPICIER = "ADD_SPICIER"
+
+        val DEFAULTS: List<AddonOption> = listOf(
+            AddonOption(id = ID_EXTRA_CHEESE, name = "Extra Cheese", price = 20.0, cogs = 8.0),
+            AddonOption(id = ID_MAKE_SPICIER, name = "Make Spicier", price = 20.0, cogs = 2.5)
+        )
+
+        fun decodeList(raw: String?): List<AddonOption> {
+            if (raw == null) return DEFAULTS
+            val result = mutableListOf<AddonOption>()
+            val parsed = runCatching {
+                val arr = JSONArray(raw)
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").trim()
+                    val name = o.optString("name", "").trim()
+                    if (id.isBlank() || name.isBlank()) continue
+                    result.add(
+                        AddonOption(
+                            id = id,
+                            name = name,
+                            price = o.optDouble("price", 0.0).coerceAtLeast(0.0),
+                            cogs = o.optDouble("cogs", 0.0).coerceAtLeast(0.0)
+                        )
+                    )
+                }
+            }
+            return if (parsed.isSuccess) result else DEFAULTS
+        }
+
+        fun encodeList(addons: List<AddonOption>): String {
+            val arr = JSONArray()
+            for (a in addons) {
+                arr.put(JSONObject().apply {
+                    put("id", a.id)
+                    put("name", a.name.trim())
+                    put("price", a.price.coerceAtLeast(0.0))
+                    put("cogs", a.cogs.coerceAtLeast(0.0))
+                })
+            }
+            return arr.toString()
+        }
+    }
+}
 
 data class AppSettings(
     val appsScriptUrl: String = AppConfig.HARDCODED_APPS_SCRIPT_URL,
@@ -42,7 +97,8 @@ data class AppSettings(
     val printerEnabled: Boolean = true,
     val showPaymentOptions: Boolean = true,
     val showMarkServedStep: Boolean = true,
-    val serverClockOffsetMs: Long = 0L
+    val serverClockOffsetMs: Long = 0L,
+    val addons: List<AddonOption> = AddonOption.DEFAULTS
 ) {
     val hasPrinter: Boolean get() = printerMac.isNotBlank()
     val isPrinterActive: Boolean get() = hasPrinter && printerEnabled
@@ -76,6 +132,7 @@ class SettingsDataStore(private val context: Context) {
         val SHOW_PAYMENT_OPTIONS = booleanPreferencesKey("show_payment_options")
         val SHOW_MARK_SERVED_STEP = booleanPreferencesKey("show_mark_served_step")
         val SERVER_CLOCK_OFFSET_MS = longPreferencesKey("server_clock_offset_ms")
+        val CUSTOM_ADDONS_JSON = stringPreferencesKey("custom_addons_json")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -121,7 +178,8 @@ class SettingsDataStore(private val context: Context) {
             printerEnabled = prefs[Keys.PRINTER_ENABLED] ?: true,
             showPaymentOptions = prefs[Keys.SHOW_PAYMENT_OPTIONS] ?: true,
             showMarkServedStep = prefs[Keys.SHOW_MARK_SERVED_STEP] ?: true,
-            serverClockOffsetMs = prefs[Keys.SERVER_CLOCK_OFFSET_MS] ?: 0L
+            serverClockOffsetMs = prefs[Keys.SERVER_CLOCK_OFFSET_MS] ?: 0L,
+            addons = AddonOption.decodeList(prefs[Keys.CUSTOM_ADDONS_JSON])
         )
     }
 
@@ -228,5 +286,9 @@ class SettingsDataStore(private val context: Context) {
 
     suspend fun saveServerClockOffset(offsetMs: Long) {
         context.dataStore.edit { it[Keys.SERVER_CLOCK_OFFSET_MS] = offsetMs }
+    }
+
+    suspend fun saveAddons(addons: List<AddonOption>) {
+        context.dataStore.edit { it[Keys.CUSTOM_ADDONS_JSON] = AddonOption.encodeList(addons) }
     }
 }

@@ -73,6 +73,7 @@ import com.example.data.repository.CartLine
 import com.example.data.repository.SmashingRepository
 import com.example.data.repository.computeOrderTotals
 import com.example.data.repository.toggleCartLineUnitAddon
+import com.example.data.repository.toggleCartLineUnitCustomAddon
 import com.example.ui.components.AdminPasswordDialog
 import com.example.ui.components.AdminUnlockBanner
 import com.example.ui.components.LockStatusPill
@@ -861,7 +862,7 @@ private fun EditOrderSheetContent(
                 qtyForItem = { id -> lines.filter { it.menuItem.id == id }.sumOf { it.qty } },
                 onAdd = { m ->
                     val list = lines.toMutableList()
-                    val idx = list.indexOfFirst { it.menuItem.id == m.id && !it.extraCheese && !it.makeSpicier }
+                    val idx = list.indexOfFirst { it.menuItem.id == m.id && it.effectiveAddons.isEmpty() }
                     if (idx >= 0) list[idx] = list[idx].copy(qty = list[idx].qty + 1)
                     else list.add(CartLine(m, 1))
                     lines = list
@@ -986,10 +987,11 @@ private fun EditOrderSheetContent(
                 .weight(1f),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(lines.indices.toList(), key = { "${lines[it].menuItem.id}_${lines[it].extraCheese}_${lines[it].makeSpicier}_$it" }) { idx ->
+            items(lines.indices.toList(), key = { "${lines[it].menuItem.id}_${lines[it].addonSignature}_$it" }) { idx ->
                 val line = lines[idx]
                 CartLineCustomizationCard(
                     line = line,
+                    availableAddons = state.settings.addons,
                     onDecrement = {
                         val list = lines.toMutableList()
                         if (line.qty <= 1) list.removeAt(idx) else list[idx] = line.copy(qty = line.qty - 1)
@@ -1000,13 +1002,12 @@ private fun EditOrderSheetContent(
                         list[idx] = line.copy(qty = line.qty + 1)
                         lines = list
                     },
-                    onToggleUnitAddon = { unitIdx, cheese, spicy ->
-                        lines = toggleCartLineUnitAddon(
+                    onToggleCustomAddon = { unitIdx, addon ->
+                        lines = toggleCartLineUnitCustomAddon(
                             lines = lines,
                             lineIndex = idx,
                             unitIndex = unitIdx,
-                            cheese = cheese,
-                            spicy = spicy
+                            addon = addon
                         )
                     },
                     showLineTotal = false,

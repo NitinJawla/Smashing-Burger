@@ -12,6 +12,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import com.example.data.local.AddonOption
 import com.example.data.local.AppDatabase
 import com.example.data.local.AppSettings
 import com.example.data.local.AttendanceEntity
@@ -30,6 +31,7 @@ import com.example.data.remote.UpdateCheckState
 import com.example.data.repository.CartLine
 import com.example.data.repository.SmashingRepository
 import com.example.data.repository.toggleCartLineUnitAddon
+import com.example.data.repository.toggleCartLineUnitCustomAddon
 import com.example.util.AppIconManager
 import com.example.util.AppIconOption
 import com.example.util.AttendanceUtils
@@ -438,15 +440,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addToCart(item: MenuItemEntity, extraCheese: Boolean = false, makeSpicier: Boolean = false) {
         val current = _cart.value.toMutableList()
+        val initialAddons = buildList {
+            if (extraCheese) add(AddonOption.DEFAULTS[0])
+            if (makeSpicier) add(AddonOption.DEFAULTS[1])
+        }
+        val sig = initialAddons.map { it.id }.sorted().joinToString("|")
         val idx = current.indexOfFirst {
-            it.menuItem.id == item.id &&
-                it.extraCheese == extraCheese &&
-                it.makeSpicier == makeSpicier
+            it.menuItem.id == item.id && it.addonSignature == sig
         }
         if (idx >= 0) {
             current[idx] = current[idx].copy(qty = current[idx].qty + 1)
         } else {
-            current.add(CartLine(item, 1, extraCheese, makeSpicier))
+            current.add(CartLine(item, 1, extraCheese, makeSpicier, selectedAddons = initialAddons))
         }
         _cart.value = current
     }
@@ -465,9 +470,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateCartLineQty(line: CartLine, delta: Int) {
         val current = _cart.value.toMutableList()
         val idx = current.indexOfFirst {
-            it.menuItem.id == line.menuItem.id &&
-                it.extraCheese == line.extraCheese &&
-                it.makeSpicier == line.makeSpicier
+            it.menuItem.id == line.menuItem.id && it.addonSignature == line.addonSignature
         }
         if (idx >= 0) {
             val next = current[idx].qty + delta
@@ -489,9 +492,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         val current = _cart.value
         val idx = current.indexOfFirst {
-            it.menuItem.id == line.menuItem.id &&
-                it.extraCheese == line.extraCheese &&
-                it.makeSpicier == line.makeSpicier
+            it.menuItem.id == line.menuItem.id && it.addonSignature == line.addonSignature
         }
         if (idx >= 0) {
             _cart.value = toggleCartLineUnitAddon(
@@ -501,6 +502,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 cheese = cheese,
                 spicy = spicy
             )
+        }
+    }
+
+    fun toggleLineUnitCustomAddon(
+        line: CartLine,
+        unitIndex: Int,
+        addon: AddonOption
+    ) {
+        val current = _cart.value
+        val idx = current.indexOfFirst {
+            it.menuItem.id == line.menuItem.id && it.addonSignature == line.addonSignature
+        }
+        if (idx >= 0) {
+            _cart.value = toggleCartLineUnitCustomAddon(
+                lines = current,
+                lineIndex = idx,
+                unitIndex = unitIndex,
+                addon = addon
+            )
+        }
+    }
+
+    fun saveAddon(addon: AddonOption, onComplete: () -> Unit = {}) {
+        viewModelScope.launch {
+            val current = uiState.value.settings.addons.toMutableList()
+            val clean = addon.copy(name = addon.name.trim(), price = addon.price.coerceAtLeast(0.0), cogs = addon.cogs.coerceAtLeast(0.0))
+            val existingIdx = current.indexOfFirst { it.id == clean.id }
+            if (existingIdx >= 0) current[existingIdx] = clean else current.add(clean)
+            activeRepo.saveAddons(current)
+            _toasts.tryEmit(if (existingIdx >= 0) "Updated add-on: ${clean.name}" else "Added add-on: ${clean.name}")
+            onComplete()
+        }
+    }
+
+    fun deleteAddon(addonId: String) {
+        viewModelScope.launch {
+            val current = uiState.value.settings.addons
+            val removed = current.firstOrNull { it.id == addonId }
+            val updated = current.filterNot { it.id == addonId }
+            activeRepo.saveAddons(updated)
+            if (removed != null) {
+                _toasts.tryEmit("Deleted add-on: ${removed.name}")
+            }
         }
     }
 
